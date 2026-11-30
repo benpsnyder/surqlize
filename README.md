@@ -1153,6 +1153,19 @@ user.safeParse(row, { mode: "row" });           // a whole stored record, id and
 
 `safeParse` never throws, and `parse` throws the same `ValidationError`. The `mode` option selects `"create"` (default), `"update"` or `"row"`, and the type of `data` follows it. On a table linked to a class, `"row"` mode returns an instance of the class, as selects do (the other modes return the data as given). The existing `table.validate(value)` type guard and the `t.*` types' `validate()` / `parse()` are unchanged.
 
+### As an Effect Schema
+
+Every `t.*` type is an Effect Schema underneath, and so is a table: its `effectSchema` is a Struct of its fields' Schemas. It is what decodes the rows a query returns, and its type side is what a write is checked against. Its type is the type surqlize infers for a row:
+
+```typescript
+import { Schema } from "effect";
+import { t } from "surqlize";
+
+const decodeUser = Schema.decodeUnknownSync(user.effectSchema);
+const isUser = Schema.is(user.effectSchema);
+const tags = t.array(t.string(), 10).effectSchema; // a Schema of string[]
+```
+
 ## Custom functions and API endpoints
 
 Describe a `DEFINE FUNCTION` with `fn(name, params, returns)` and call it with `db.run()`, or call a `DEFINE API` endpoint through a typed client from `db.api()`. Both are typed from the description, and results are parsed against the declared types. Define the function or endpoint in the database first; surqlize only calls it.
