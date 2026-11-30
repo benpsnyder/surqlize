@@ -1419,6 +1419,24 @@ if (event?.action !== "CREATE" || event.value.name !== "Grace") {
 }
 ```
 
+### The store's changes as a `Stream`
+
+The [reactive store](#reactive-store) runs on the Promise API. `storeChanges(query)` gives one of its queries as a `Stream` of snapshots: the snapshot now, then each new one. Running the stream subscribes to the query, and ending it lets go.
+
+```typescript
+import { Stream } from "effect";
+import { createStore } from "surqlize";
+import { storeChanges } from "surqlize/effect";
+
+const users = createStore(db).query("user");
+
+// Stream<StoreSnapshot<User>>: the first snapshot that has the rows
+const loaded = storeChanges(users).pipe(
+  Stream.filter((snapshot) => snapshot.status === "success"),
+  Stream.take(1),
+);
+```
+
 ## Generating the database schema
 
 The tables, edges and fields you describe with `t.*` can be turned into `DEFINE` statements, so the database enforces the same types the client checks.

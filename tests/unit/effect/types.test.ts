@@ -17,13 +17,14 @@ import {
 	type Transaction,
 	type TransactionFailure,
 } from "surrealdb";
-import { t, table } from "../../../src";
+import { type QueryStore, type StoreSnapshot, t, table } from "../../../src";
 import {
 	type LiveFailure,
 	type OrmFailure,
 	orm,
 	type PlainOrmError,
 	type QueryFailure,
+	storeChanges,
 } from "../../../src/effect";
 import type { ValidationError } from "../../../src/error";
 
@@ -158,6 +159,16 @@ function gates() {
 	void (null as _Left | _TxLeft | null);
 }
 
+/** A store query's changes are a Stream that needs nothing and cannot fail. */
+function storeTypes(users: QueryStore<Row>) {
+	const snapshots = storeChanges(users);
+	type _A = Expect<Equal<Stream.Success<typeof snapshots>, StoreSnapshot<Row>>>;
+	type _E = Expect<Equal<Stream.Error<typeof snapshots>, never>>;
+	type _R = Expect<Equal<Stream.Services<typeof snapshots>, never>>;
+	void (null as _A | _E | _R | null);
+	return snapshots;
+}
+
 /** A query of a table the ORM does not have does not compile. */
 function unknownTable() {
 	// @ts-expect-error "post" is not a table of this ORM
@@ -167,6 +178,6 @@ function unknownTable() {
 describe("surqlize/effect types", () => {
 	test("hold at compile time (bun run type-check)", () => {
 		// The checks are the type aliases above; the functions are never called.
-		expect([inTransaction, gates, unknownTable]).toHaveLength(3);
+		expect([inTransaction, gates, unknownTable, storeTypes]).toHaveLength(4);
 	});
 });

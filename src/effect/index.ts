@@ -23,7 +23,7 @@
  *
  * @module
  */
-import { Effect, Stream } from "effect";
+import { Effect, Queue, Stream } from "effect";
 import {
 	type CallFailure,
 	type Capability,
@@ -53,6 +53,7 @@ import {
 	type SchemaMap,
 	type SchemaMapTables,
 } from "../schema/orm";
+import type { QueryStore, StoreSnapshot } from "../store";
 
 /** Any query Surqlize builds, whatever its ORM and type. */
 // biome-ignore lint/suspicious/noExplicitAny: a query of any context and type
@@ -354,6 +355,40 @@ export class EffectOrm<T extends AnyTable[] = AnyTable[]> {
 		);
 	}
 }
+
+/**
+ * The changes of a store's query, as a `Stream`: its snapshot now, then each
+ * new one. Running the stream subscribes to the query, which starts it;
+ * ending or interrupting the stream unsubscribes, and the query stops once
+ * nothing else holds it. The store is the Promise API's: its query comes from
+ * a store that `createStore` made over an `orm()` of `surqlize`.
+ *
+ * @example
+ * ```ts
+ * const users = createStore(db).query("user");
+ * yield* storeChanges(users).pipe(
+ *   Stream.filter((snapshot) => snapshot.status === "success"),
+ *   Stream.take(1),
+ *   Stream.runCollect,
+ * );
+ * ```
+ */
+export const storeChanges = <T>(
+	query: QueryStore<T>,
+): Stream.Stream<StoreSnapshot<T>> =>
+	Stream.callback<StoreSnapshot<T>>((queue) =>
+		Effect.acquireRelease(
+			Effect.sync(() => {
+				const publish = () => {
+					Queue.offerUnsafe(queue, query.getSnapshot());
+				};
+				const unsubscribe = query.subscribe(publish);
+				publish();
+				return unsubscribe;
+			}),
+			(unsubscribe) => Effect.sync(unsubscribe),
+		),
+	);
 
 /**
  * Create the ORM of `surqlize/effect` over a set of table and edge schemas.
