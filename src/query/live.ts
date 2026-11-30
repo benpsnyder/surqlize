@@ -97,6 +97,27 @@ export type LiveMessage<T> =
 	  };
 
 /**
+ * How a live query's loop that threw has ended:
+ *
+ * - `killed`: the server ended the query, for example because its table was
+ *   removed. That is the final message.
+ * - `quiet`: a query that is not restarted ended with its connection, or the
+ *   client or the session closed under the loop, which the SDK reports by
+ *   interrupting it. The loop is read without a signal, so an abort can come
+ *   from nothing else.
+ * - `failed`: any other end.
+ */
+function endOf(error: unknown): "killed" | "quiet" | "failed" {
+	if (error instanceof SurrealLiveClosedError) {
+		if (error.reason === "killed") return "killed";
+		if (error.reason === "disconnected") return "quiet";
+	}
+	if (error instanceof DOMException && error.name === "AbortError")
+		return "quiet";
+	return "failed";
+}
+
+/**
  * A typed wrapper around a SurrealDB live subscription. Obtain one by awaiting a
  * {@link LiveQuery} (e.g. `const sub = await db.live("user")`).
  *
@@ -208,33 +229,10 @@ export class LiveSubscription<T> {
 		} catch (error) {
 			// Killed here: the loop the SDK interrupted is over, and nothing failed.
 			if (!this.#alive) return;
-			// The server ended the query, for example because its table was removed:
-			// that is the final message. Any other end is a failure.
-			if (
-				error instanceof SurrealLiveClosedError &&
-				error.reason === "killed"
-			) {
-				this.#end();
-				yield { action: "KILLED" };
-				return;
-			}
-			// A query that is not restarted ends with its connection, quietly.
-			if (
-				error instanceof SurrealLiveClosedError &&
-				error.reason === "disconnected"
-			) {
-				this.#end();
-				return;
-			}
-			// The client or the session closed under the loop, which the SDK
-			// reports by interrupting it: the loop is read without a signal, so an
-			// abort can come from nothing else. The query ended with its session.
-			if (error instanceof DOMException && error.name === "AbortError") {
-				this.#end();
-				return;
-			}
 			this.#end();
-			throw error;
+			const end = endOf(error);
+			if (end === "killed") yield { action: "KILLED" };
+			else if (end === "failed") throw error;
 		}
 		this.#end();
 	}
