@@ -159,11 +159,14 @@ const detached: SurrealHandle = new Proxy(Object.create(null), {
 		if (key === "then" || typeof key === "symbol") return undefined;
 		return () => {
 			throw new OrmError(
-				`A query of surqlize/effect is not awaited: run it with db.execute(query), which is an Effect (it called ${String(key)}).`,
+				`A query of surqlize/effect is not awaited: run it with db.execute(query), or a live query with db.changes(query) (it called ${String(key)}).`,
 			);
 		};
 	},
-	has: () => false,
+	// It stands for a session, so that a live query or a batch reaches the
+	// refusal above, and not the one for a transaction's handle. It has no
+	// status, so a store made over it watches no connection.
+	has: (_target, key) => key === "withTransaction",
 });
 
 /**
