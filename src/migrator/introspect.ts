@@ -43,12 +43,25 @@ const ENTITY_KEYS: Record<EntityKind, keyof DbInfo> = {
 	config: "configs",
 };
 
+/** The keys of `INFO FOR DB` that are read. */
+const DB_KEYS: readonly (keyof DbInfo)[] = [
+	"tables",
+	...Object.values(ENTITY_KEYS),
+];
+
 /** The shape `INFO FOR TABLE` returns. */
 interface TableInfo {
 	fields?: Record<string, string>;
 	indexes?: Record<string, string>;
 	events?: Record<string, string>;
 }
+
+/** The keys of `INFO FOR TABLE` that are read. */
+const TABLE_KEYS: readonly (keyof TableInfo)[] = [
+	"fields",
+	"indexes",
+	"events",
+];
 
 /**
  * The table migrations are recorded in. Excluded from introspection so it never
@@ -71,7 +84,7 @@ export async function introspect(
 	surreal: AnyConnection,
 ): Promise<CurrentSchema> {
 	const [dbAnswer] = await surreal.query("INFO FOR DB;");
-	const dbInfo: DbInfo = definitions(dbAnswer, "INFO FOR DB");
+	const dbInfo: DbInfo = definitions(dbAnswer, "INFO FOR DB", DB_KEYS);
 	const tableNames = Object.keys(dbInfo?.tables ?? {}).filter(
 		(name) => name !== MIGRATIONS_TABLE,
 	);
@@ -80,7 +93,11 @@ export async function introspect(
 
 	for (const name of tableNames) {
 		const [tableAnswer] = await surreal.query(`INFO FOR TABLE ${name};`);
-		const info: TableInfo = definitions(tableAnswer, `INFO FOR TABLE ${name}`);
+		const info: TableInfo = definitions(
+			tableAnswer,
+			`INFO FOR TABLE ${name}`,
+			TABLE_KEYS,
+		);
 
 		tables[name] = {
 			name,
@@ -101,20 +118,22 @@ export async function introspect(
 }
 
 /**
- * Read an `INFO FOR` answer: an object whose every value that is an object
- * maps names to the statements that define them. Anything else in it, such as
- * a count, is left out.
+ * Read an `INFO FOR` answer: each of `keys` that holds an object maps names to
+ * the statements that define them. Every other key is left out, such as a
+ * count, or the `migrations` state that SurrealDB 4.0 reports for a table.
  */
 function definitions(
 	answer: unknown,
 	statement: string,
+	keys: readonly string[],
 ): Record<string, Record<string, string>> {
 	if (answer === undefined || answer === null) return {};
 	if (typeof answer !== "object" || Array.isArray(answer)) {
 		throw new OrmError(`${statement} did not answer an object`);
 	}
 	const read: Record<string, Record<string, string>> = {};
-	for (const [key, value] of Object.entries(answer)) {
+	for (const key of keys) {
+		const value: unknown = (answer as Record<string, unknown>)[key];
 		if (typeof value !== "object" || value === null || Array.isArray(value)) {
 			continue;
 		}
