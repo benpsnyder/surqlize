@@ -1,4 +1,17 @@
-import { type Capability, isTransactionConflict } from "surrealdb";
+import {
+	type Capability,
+	isTransactionConflict,
+	SurrealAlreadyExistsError,
+	SurrealConfigurationError,
+	SurrealNotAllowedError,
+	SurrealNotFoundError,
+	SurrealQueryError,
+	SurrealSerializationError,
+	SurrealServerConnectionError,
+	SurrealServerInternalError,
+	SurrealThrownError,
+	SurrealValidationError,
+} from "surrealdb";
 import type {
 	CallOptions,
 	PromiseQueryable,
@@ -181,6 +194,23 @@ export async function sendWith<T>(
 	}
 }
 
+/** The server's ten kinds of failure: the request reached it and it refused. */
+const SERVER_FAILURES = [
+	SurrealValidationError,
+	SurrealConfigurationError,
+	SurrealThrownError,
+	SurrealQueryError,
+	SurrealSerializationError,
+	SurrealNotAllowedError,
+	SurrealNotFoundError,
+	SurrealAlreadyExistsError,
+	SurrealServerConnectionError,
+	SurrealServerInternalError,
+];
+
+export const isServerFailure = (error: unknown): boolean =>
+	SERVER_FAILURES.some((failure) => error instanceof failure);
+
 /**
  * What the server says when a subject was encoded as an empty object, which is
  * what an SDK does with a `Table` it does not recognise.
@@ -190,15 +220,20 @@ const EMPTY_SUBJECT = /Cannot execute \w+ statement using value:\s*\{\s*\}/;
 /**
  * Turn the failure a duplicated `surrealdb` install causes into a
  * {@link DuplicateSurrealError} that names the cause. Any other error comes
- * back as it was. Surqlize writes every subject as a value of the `surrealdb`
- * it imports, so a subject the server read as an empty object was a value of
- * another copy of the package.
+ * back as it was. The server's message alone is not enough to blame
+ * duplication, so it is paired with the error not being one of the classes of
+ * the `surrealdb` Surqlize imports: a connection made by another copy fails
+ * with that copy's classes.
  */
 export function diagnoseSdkError(
 	_connection: SurrealHandle,
 	error: unknown,
 ): unknown {
-	if (error instanceof Error && EMPTY_SUBJECT.test(error.message)) {
+	if (
+		error instanceof Error &&
+		EMPTY_SUBJECT.test(error.message) &&
+		!isServerFailure(error)
+	) {
 		return new DuplicateSurrealError({ cause: error });
 	}
 	return error;

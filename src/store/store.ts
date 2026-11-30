@@ -2,21 +2,12 @@ import {
 	isTransactionConflict,
 	RecordId,
 	type RecordIdValue,
-	SurrealAlreadyExistsError,
-	SurrealConfigurationError,
-	SurrealNotAllowedError,
-	SurrealNotFoundError,
-	SurrealQueryError,
-	SurrealSerializationError,
-	SurrealServerConnectionError,
-	SurrealServerInternalError,
-	SurrealThrownError,
-	SurrealValidationError,
 	toSurqlString,
 } from "surrealdb";
 import { OrmError } from "../error";
 import type { LiveMessage } from "../query/live";
 import type { CreateInput } from "../query/modification-methods";
+import { isServerFailure } from "../query/request";
 import type { SelectQuery } from "../query/select";
 import type { Orm } from "../schema/orm";
 import type { WorkableContext } from "../utils";
@@ -148,23 +139,6 @@ function statusEvents(source: StatusSource): ConnectionEvents {
 		},
 	};
 }
-
-/** The server's ten kinds of failure: the request reached it and it refused. */
-const SERVER_FAILURES = [
-	SurrealValidationError,
-	SurrealConfigurationError,
-	SurrealThrownError,
-	SurrealQueryError,
-	SurrealSerializationError,
-	SurrealNotAllowedError,
-	SurrealNotFoundError,
-	SurrealAlreadyExistsError,
-	SurrealServerConnectionError,
-	SurrealServerInternalError,
-];
-
-const isServerFailure = (error: unknown): boolean =>
-	SERVER_FAILURES.some((failure) => error instanceof failure);
 
 /** A stable key for a query: its text and what it binds. */
 function keyOf(text: string, bindings: unknown): string {
