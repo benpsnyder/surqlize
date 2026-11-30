@@ -39,4 +39,4 @@ The transaction is surqlize's, not effect-surrealkit's: `withTransaction` of eff
 
 ## On the embedded engine
 
-With one copy of `surrealdb` installed (the `overrides`), the values the embedded engine decodes are of the classes the generated schemas check, and the tests run on the engine as on SurrealDB 3.3.4. A project with two copies would see a record id fail the generated schema on the engine until the SDK's alpha.4.
+From the SDK's 3.0.0-alpha.4, the embedded engine decodes into the classes `surrealdb` exports, so its values are of the classes the generated schemas check, and the tests run on the engine as on SurrealDB 3.3.4. Keep one copy of `surrealdb` installed (the `overrides`): with two, a generated schema checks against one copy's classes while the client decodes into the other's.

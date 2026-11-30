@@ -70,21 +70,22 @@ surqlize 1.0 and the `surrealdb` 3.0 SDK are not on npm. Each installs from git,
 
 | Package | From |
 | --- | --- |
-| `surqlize` | `github:benpsnyder/surqlize#surqlize-1.0.0-alpha.1` |
-| `surrealdb` | `github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.2` |
+| `surqlize` | `github:benpsnyder/surqlize#surqlize-1.0.0-alpha.3` |
+| `surrealdb` | `github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.4` |
 | `effect` | npm, `^4.1.7` |
-| `@surrealdb/node`, the embedded engine, if you use it | `github:benpsnyder/surrealdb.js#surrealdb-node-4.0.0-d337d2dd559b` |
+| `@surrealdb/node`, the embedded engine, if you use it | `github:benpsnyder/surrealdb.js#surrealdb-node-4.0.0-b5c0d5639585` |
 | `@surrealdb/node-native`, the engine's native addon | npm, `^4.0.0` |
+| `effect-surrealkit`, for `surqlize/surrealkit`, if you use it | `github:benpsnyder/surrealkit#effect-surrealkit-1.0.0-rc.3` |
 
 ### Bun
 
 ```bash
-bun add surqlize@github:benpsnyder/surqlize#surqlize-1.0.0-alpha.1 \
-  surrealdb@github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.2 \
+bun add surqlize@github:benpsnyder/surqlize#surqlize-1.0.0-alpha.3 \
+  surrealdb@github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.4 \
   effect@^4.1.7
 
 # The embedded engine, if you use it
-bun add @surrealdb/node@github:benpsnyder/surrealdb.js#surrealdb-node-4.0.0-d337d2dd559b \
+bun add @surrealdb/node@github:benpsnyder/surrealdb.js#surrealdb-node-4.0.0-b5c0d5639585 \
   @surrealdb/node-native@^4.0.0
 ```
 
@@ -100,10 +101,10 @@ packages:
 
 catalogs:
   surreal:
-    surqlize: github:benpsnyder/surqlize#surqlize-1.0.0-alpha.1
-    surrealdb: github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.2
+    surqlize: github:benpsnyder/surqlize#surqlize-1.0.0-alpha.3
+    surrealdb: github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.4
     effect: ^4.1.7
-    "@surrealdb/node": github:benpsnyder/surrealdb.js#surrealdb-node-4.0.0-d337d2dd559b
+    "@surrealdb/node": github:benpsnyder/surrealdb.js#surrealdb-node-4.0.0-b5c0d5639585
     "@surrealdb/node-native": ^4.0.0
 ```
 
@@ -204,7 +205,7 @@ type Result = t.infer<typeof query>;
 `@surrealdb/node` runs SurrealDB inside your process, in Node.js 22.19 or later, Bun or Deno, with no server. In the 3.0 client an engine is a transport layer: put `Surreal.layer` on `NodeEngine.layer({ storage })` and connect that layer. `@surrealdb/node-native` is the engine itself; 4.0.1 embeds SurrealDB 4.0.1, and installs its platform's build with no build step.
 
 ```bash
-bun add @surrealdb/node@github:benpsnyder/surrealdb.js#surrealdb-node-4.0.0-d337d2dd559b @surrealdb/node-native@4.0.1
+bun add @surrealdb/node@github:benpsnyder/surrealdb.js#surrealdb-node-4.0.0-b5c0d5639585 @surrealdb/node-native@4.0.1
 ```
 
 ```typescript
