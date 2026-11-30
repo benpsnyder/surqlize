@@ -1421,20 +1421,32 @@ if (event?.action !== "CREATE" || event.value.name !== "Grace") {
 
 ### The store's changes as a `Stream`
 
-The [reactive store](#reactive-store) runs on the Promise API. `storeChanges(query)` gives one of its queries as a `Stream` of snapshots: the snapshot now, then each new one. Running the stream subscribes to the query, and ending it lets go.
+The [reactive store](#reactive-store) runs on the Promise API. `makeStore(db)` makes one on the program's own client, the `Surreal` service the layer provides, and disposes of it when its scope ends. `storeChanges(query)` gives a query of a store as a `Stream` of snapshots: the snapshot now, then each new one. Running the stream subscribes to the query, and ending it lets go. A store needs live queries and transactions, which an HTTP client does not have.
 
-```typescript
-import { Stream } from "effect";
-import { createStore } from "surqlize";
-import { storeChanges } from "surqlize/effect";
+```typescript run
+import { Effect, Stream } from "effect";
+import { t, table } from "surqlize";
+import { makeStore, orm, storeChanges } from "surqlize/effect";
 
-const users = createStore(db).query("user");
+const member = table("member", { name: t.string(), age: t.number() });
+const db = orm(member);
 
-// Stream<StoreSnapshot<User>>: the first snapshot that has the rows
-const loaded = storeChanges(users).pipe(
-  Stream.filter((snapshot) => snapshot.status === "success"),
-  Stream.take(1),
+// The first snapshot of the store's "member" query that has the rows
+const firstLoad = Effect.scoped(
+  Effect.gen(function* () {
+    const store = yield* makeStore(db);
+    return yield* storeChanges(store.query("member")).pipe(
+      Stream.filter((snapshot) => snapshot.status === "success"),
+      Stream.take(1),
+      Stream.runCollect,
+    );
+  }),
 );
+
+const [loaded] = await Effect.runPromise(firstLoad.pipe(Effect.provide(layer)));
+if (loaded?.status !== "success" || loaded.data.length === 0) {
+  throw new Error("expected the members");
+}
 ```
 
 ## Generating the database schema

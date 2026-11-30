@@ -23,7 +23,7 @@
  *
  * @module
  */
-import { Effect, Queue, Stream } from "effect";
+import { Effect, Layer, Queue, type Scope, Stream } from "effect";
 import {
 	type CallFailure,
 	type Capability,
@@ -40,6 +40,7 @@ import {
 	type TransactionOptions,
 	Uuid,
 } from "surrealdb";
+import { SurrealClient } from "surrealdb/promise";
 import { OrmError, ValidationError } from "../error";
 import { decoderOf, type Query } from "../query/abstract";
 import { BatchQuery, type BatchResult } from "../query/batch";
@@ -48,12 +49,18 @@ import type { SurrealHandle } from "../query/request";
 import {
 	type AnyTable,
 	type MappedTables,
-	type Orm,
+	Orm,
 	ormOver,
 	type SchemaMap,
 	type SchemaMapTables,
 } from "../schema/orm";
-import type { QueryStore, StoreSnapshot } from "../store";
+import {
+	createStore,
+	type QueryStore,
+	type Store,
+	type StoreOptions,
+	type StoreSnapshot,
+} from "../store";
 
 /** Any query Surqlize builds, whatever its ORM and type. */
 // biome-ignore lint/suspicious/noExplicitAny: a query of any context and type
@@ -389,6 +396,48 @@ export const storeChanges = <T>(
 			(unsubscribe) => Effect.sync(unsubscribe),
 		),
 	);
+
+/** What a store needs of the client: live queries, and interactive transactions for its writes. */
+export type StoreCapability = Capability.Live | Capability.Transactions;
+
+/**
+ * A reactive store over the ORM's tables, on the client the program was
+ * provided: the same `Surreal` service, and so the same connection. The store
+ * is the Promise API's, so it runs on the SDK's Promise facade made over that
+ * service; leaving the scope disposes the store and lets go of the facade.
+ * Give its queries to {@link storeChanges} to read them as `Stream`s.
+ *
+ * @example
+ * ```ts
+ * const users = yield* makeStore(db).pipe(Effect.map((store) => store.query("user")));
+ * ```
+ */
+export const makeStore = <T extends AnyTable[]>(
+	db: EffectOrm<T>,
+	options?: StoreOptions,
+): Effect.Effect<
+	Store<Orm<T>>,
+	never,
+	Surreal | StoreCapability | Scope.Scope
+> =>
+	Effect.acquireRelease(
+		Effect.gen(function* () {
+			const context = yield* Effect.context<Surreal | StoreCapability>();
+			const client = yield* Effect.promise(() =>
+				SurrealClient.connect(Layer.succeedContext(context)),
+			);
+			const builders = db.builders;
+			const promised = new Orm<T>(client, builders.tables, builders.lookup, {
+				validate: builders.validation,
+			});
+			return { store: createStore(promised, options), client };
+		}),
+		({ store, client }) =>
+			Effect.promise(async () => {
+				store.dispose();
+				await client.close();
+			}),
+	).pipe(Effect.map(({ store }) => store));
 
 /**
  * Create the ORM of `surqlize/effect` over a set of table and edge schemas.

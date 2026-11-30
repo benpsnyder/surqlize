@@ -5,7 +5,7 @@
  * compile. Nothing here connects; the functions are never called.
  */
 import { describe, expect, test } from "bun:test";
-import { Effect, Stream } from "effect";
+import { Effect, type Scope, Stream } from "effect";
 import {
 	type CallFailure,
 	type Capability,
@@ -17,9 +17,17 @@ import {
 	type Transaction,
 	type TransactionFailure,
 } from "surrealdb";
-import { type QueryStore, type StoreSnapshot, t, table } from "../../../src";
+import {
+	type Orm,
+	type QueryStore,
+	type Store,
+	type StoreSnapshot,
+	t,
+	table,
+} from "../../../src";
 import {
 	type LiveFailure,
+	makeStore,
 	type OrmFailure,
 	orm,
 	type PlainOrmError,
@@ -169,6 +177,29 @@ function storeTypes(users: QueryStore<Row>) {
 	return snapshots;
 }
 
+/**
+ * A store on the program's client needs live queries and transactions of the
+ * transport, and a scope, and cannot fail; over HTTP it does not run.
+ */
+const made = makeStore(db);
+export type _StoreA = Expect<
+	Equal<Effect.Success<typeof made>, Store<Orm<[typeof user]>>>
+>;
+export type _StoreE = Expect<Equal<Effect.Error<typeof made>, never>>;
+export type _StoreR = Expect<
+	Equal<
+		Effect.Services<typeof made>,
+		Surreal | Capability.Live | Capability.Transactions | Scope.Scope
+	>
+>;
+function storeGates() {
+	const ws = Surreal.layerWebSocket("ws://127.0.0.1:8000");
+	const http = Surreal.layerHttp("http://127.0.0.1:8000");
+	Effect.runPromise(Effect.scoped(made).pipe(Effect.provide(ws)));
+	// @ts-expect-error an HTTP client has no live queries or transactions
+	Effect.runPromise(Effect.scoped(made).pipe(Effect.provide(http)));
+}
+
 /** A query of a table the ORM does not have does not compile. */
 function unknownTable() {
 	// @ts-expect-error "post" is not a table of this ORM
@@ -178,6 +209,12 @@ function unknownTable() {
 describe("surqlize/effect types", () => {
 	test("hold at compile time (bun run type-check)", () => {
 		// The checks are the type aliases above; the functions are never called.
-		expect([inTransaction, gates, unknownTable, storeTypes]).toHaveLength(4);
+		expect([
+			inTransaction,
+			gates,
+			unknownTable,
+			storeTypes,
+			storeGates,
+		]).toHaveLength(5);
 	});
 });

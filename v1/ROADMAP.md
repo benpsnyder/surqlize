@@ -29,7 +29,7 @@ Done when a fresh Bun project and a fresh pnpm workspace each install alpha.1 an
 
 ### 3. Effect-native surqlize: `surqlize/effect`
 
-- ⬜ An entry that takes the SDK's `Surreal` service from its layers:
+- ✅ An entry that takes the SDK's `Surreal` service from its layers:
   - queries, batches and transactions are `Effect`s that fail with the SDK's tagged errors;
   - live queries and the store's changes are `Stream`s.
 - ✅ The Promise API stays, built on the same core.

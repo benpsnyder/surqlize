@@ -13,7 +13,7 @@ import {
 	Surreal,
 } from "surrealdb";
 import { t, table } from "../../src";
-import { orm } from "../../src/effect";
+import { makeStore, orm, storeChanges } from "../../src/effect";
 import {
 	connectSurreal,
 	rootCredentials,
@@ -208,5 +208,29 @@ describe("surqlize/effect", () => {
 		);
 		const [event] = Array.from(events);
 		expect(event?.action === "CREATE" ? event.value : undefined).toBe("Proj");
+	});
+
+	test("a store on the program's client gives its changes as a Stream", async () => {
+		const snapshots = await run(
+			Effect.scoped(
+				Effect.gen(function* () {
+					const store = yield* makeStore(db);
+					return yield* storeChanges(store.query("user")).pipe(
+						Stream.filter((snapshot) => snapshot.status === "success"),
+						Stream.take(1),
+						Stream.runCollect,
+					);
+				}),
+			),
+		);
+		const [snapshot] = Array.from(snapshots);
+		const names =
+			snapshot?.status === "success"
+				? snapshot.data.map((row) => row.name)
+				: [];
+		expect(names).toContain("Ada");
+		// Leaving the scope let go of the store, and not of the connection.
+		const after = await run(db.execute(db.select("user", "ada")));
+		expect(after).toHaveLength(1);
 	});
 });
