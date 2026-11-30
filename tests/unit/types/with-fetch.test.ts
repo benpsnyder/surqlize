@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Effect } from "effect";
-import { orm, t, table } from "surqlize";
+import { __type, edge, orm, t, table } from "surqlize";
 import { orm as effectOrm } from "surqlize/effect";
 import type { RecordId } from "surrealdb";
 import { testClient } from "../client";
@@ -31,8 +31,19 @@ const comment = table("comment", {
 	author: t.record("user"),
 	category: t.option(t.record("category")),
 }).withFetch("author", "author.org");
+const wrote = edge("user", "wrote", "comment", {}).withFetch("in");
 
-const db = orm(client, organization, user, category, comment);
+const db = orm(client, organization, user, category, comment, wrote);
+
+/** The row type a query resolves to, for a query that is not `.only()`. */
+type RowOf<Q> = Q extends { [__type]: { infer: (infer R)[] } } ? R : never;
+
+/** A user as an edge that fetches only `in` gives it: its `org` a link. */
+type User = {
+	id: RecordId<"user">;
+	name: string;
+	org: RecordId<"organization">;
+};
 
 type Ada = {
 	id: RecordId<"user">;
@@ -123,12 +134,77 @@ describe("withFetch() row types", () => {
 			author: {} as RecordId<"user">,
 		});
 		expect(query.toString()).toContain("CREATE");
-		expect(query.toString()).not.toContain("FETCH");
 		db.create("comment").set({
 			content: "Hello",
 			// @ts-expect-error a write takes the author's record id
 			author: { name: "Ada" },
 		});
+		db.update("comment").set({
+			// @ts-expect-error an update takes the author's record id
+			author: { name: "Ada" },
+		});
+	});
+
+	test("what a write returns has the table's relations fetched", () => {
+		const id = {} as RecordId<"user">;
+		const created = db.create("comment").set({ content: "Hi", author: id });
+		assertType<Equal<RowOf<typeof created>["author"], Ada>>();
+		expect(created.toString()).toMatch(
+			/^\(SELECT \* FROM \(CREATE .*\) FETCH author, author\.org\)$/,
+		);
+
+		const one = db.create("comment").only().set({ content: "Hi", author: id });
+		type One = (typeof one)[typeof __type]["infer"];
+		assertType<Equal<NonNullable<One>["author"], Ada>>();
+		expect(one.toString()).toMatch(
+			/^\(SELECT \* FROM ONLY \(CREATE ONLY .*\) FETCH author, author\.org\)$/,
+		);
+
+		const content = db.create("comment").content({ content: "Hi", author: id });
+		assertType<Equal<RowOf<typeof content>["author"], Ada>>();
+
+		const updated = db.update("comment").set({ author: id });
+		assertType<Equal<RowOf<typeof updated>["author"], Ada>>();
+		expect(updated.toString()).toContain(") FETCH author, author.org)");
+
+		const upserted = db.upsert("comment").set({ content: "Hi", author: id });
+		assertType<Equal<RowOf<typeof upserted>["author"], Ada>>();
+		expect(upserted.toString()).toContain(") FETCH author, author.org)");
+
+		const inserted = db.insert("comment", { content: "Hi", author: id });
+		assertType<Equal<RowOf<typeof inserted>["author"], Ada>>();
+		expect(inserted.toString()).toContain(") FETCH author, author.org)");
+
+		const related = db.relate("wrote", id, {} as RecordId<"comment">);
+		assertType<Equal<RowOf<typeof related>["in"], User>>();
+		assertType<Equal<RowOf<typeof related>["out"], RecordId<"comment">>>();
+		expect(related.toString()).toContain(") FETCH in)");
+	});
+
+	test("a write that returns no records, or projects, fetches nothing", () => {
+		const id = {} as RecordId<"user">;
+		const projected = db
+			.create("comment")
+			.set({ content: "Hi", author: id })
+			.return((row) => ({ author: row.author }));
+		assertType<Equal<RowOf<typeof projected>["author"], RecordId<"user">>>();
+		expect(projected.toString()).not.toContain("FETCH");
+		const none = db
+			.create("comment")
+			.set({ content: "Hi", author: id })
+			.return("none");
+		expect(none.toString()).not.toContain("FETCH");
+		const diff = db.update("comment").set({ author: id }).return("diff");
+		expect(diff.toString()).not.toContain("FETCH");
+		// An UPDATE's RETURN BEFORE gives the stored records, fetched.
+		const before = db.update("comment").set({ author: id }).return("before");
+		expect(before.toString()).toContain(") FETCH author, author.org)");
+		// A table without withFetch() writes as it did.
+		const plain = db
+			.create("user")
+			.set({ name: "Ada", org: {} as RecordId<"organization"> });
+		expect(plain.toString()).toMatch(/^\(CREATE /);
+		assertType<Equal<RowOf<typeof plain>["org"], RecordId<"organization">>>();
 	});
 
 	test("a live query's value has them fetched", () => {
@@ -165,5 +241,23 @@ describe("withFetch() row types", () => {
 		const effect = edb.execute(edb.select("comment"));
 		type Rows = Effect.Success<typeof effect>;
 		assertType<Equal<Rows[number]["author"], Ada>>();
+	});
+
+	test("surqlize/effect types what a write returns the same way", () => {
+		const edb = effectOrm(organization, user, category, comment, wrote);
+		const id = {} as RecordId<"user">;
+		const created = edb.execute(
+			edb.create("comment").set({ content: "Hi", author: id }),
+		);
+		assertType<Equal<Effect.Success<typeof created>[number]["author"], Ada>>();
+		const updated = edb.execute(
+			edb.update("comment").only().set({ author: id }),
+		);
+		type Updated = NonNullable<Effect.Success<typeof updated>>;
+		assertType<Equal<Updated["author"], Ada>>();
+		const related = edb.execute(
+			edb.relate("wrote", id, {} as RecordId<"comment">),
+		);
+		assertType<Equal<Effect.Success<typeof related>[number]["in"], User>>();
 	});
 });

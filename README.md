@@ -745,12 +745,15 @@ Record links wrapped in `option<…>` or `array<…>` are resolved too, so
 `fetch("tags")` on an `array<record<tag>>` field yields an array of full `tag`
 objects.
 
-A table can name the relations every select on it fetches with `.withFetch()`,
-nested paths included. Its selects and live queries fetch them and are typed
-so; `.fetch()` adds to them and `.withoutFetch()` drops them. Writes still take
-record ids, and return them, because SurrealDB 3 has no `FETCH` on `CREATE` or
-`UPDATE`. A `.where()` sees the stored link, because SurrealDB filters before
-it fetches.
+A table or an edge can name the relations every select on it fetches with
+`.withFetch()`, nested paths included. Its selects and live queries fetch them
+and are typed so; `.fetch()` adds to them and `.withoutFetch()` drops them.
+What a `create`, `update`, `upsert`, `insert` or `relate` returns has them
+fetched too, and is typed so, while its input keeps taking record ids.
+SurrealDB 3 has no `FETCH` on a write, so surqlize selects from it:
+`SELECT * FROM (CREATE …) FETCH author`. A write with `.return("none")`,
+`.return("diff")` or a projection fetches nothing. A `.where()` sees the stored
+link, because SurrealDB filters before it fetches.
 
 ```typescript illustrative
 const comment = table("comment", {
@@ -762,6 +765,12 @@ const comment = table("comment", {
 const comments = await db.select("comment");   // each author a user, with its org
 await db.select("comment").fetch("category");  // author, author.org and category
 await db.select("comment").withoutFetch();     // author: RecordId<"user">
+
+const [created] = await db.create("comment").set({
+  content: "Hello",
+  author: new RecordId("user", "ada"),           // a write takes the id
+});
+created.author.name;                             // and returns the user
 ```
 
 #### Splitting arrays with SPLIT
