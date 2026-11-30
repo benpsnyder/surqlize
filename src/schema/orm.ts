@@ -208,7 +208,11 @@ function typeFromValue(value: unknown): AbstractType {
  */
 export class Orm<
 	T extends AnyTable[] = AnyTable[],
-	C extends SurrealHandle = SurrealHandle,
+	// `out`: the connection is only read, as `surreal`. Declaring it spares the
+	// checker from measuring the variance of `C` through every query type an
+	// ORM builds, which TypeScript 7 reports as infinitely circular (TS5114)
+	// on an awaited query.
+	out C extends SurrealHandle = SurrealHandle,
 > {
 	/**
 	 * Whether queries check the data they write against the table schema before
