@@ -221,8 +221,9 @@ export class TableSchema<
 	 * if `.fetch(...paths)` were called on it. A nested path (`"author.org"`)
 	 * fetches each record along it. Writes keep taking record ids.
 	 *
-	 * A live query on the table fetches them too. A write returns its links as
-	 * ids: SurrealDB 3 has no `FETCH` on `CREATE` or `UPDATE`.
+	 * A live query on the table fetches them too, and so does what a `create`,
+	 * `update`, `upsert`, `insert` or `relate` returns: SurrealDB 3 has no
+	 * `FETCH` on a write, so the write is selected from with one.
 	 *
 	 * A query adds to them with `.fetch()` and drops them with `.withoutFetch()`.
 	 * A `.where()` sees the stored record, with its links as ids, because

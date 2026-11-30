@@ -8,6 +8,7 @@ import {
 	type AbstractType,
 	ArrayType,
 	type GraphType,
+	type HasDefault,
 	ObjectType,
 	type ObjectTypeInner,
 	OptionType,
@@ -150,12 +151,22 @@ type ResolveNested<
 						? FetchedSchema<O, F, Tails>
 						: F;
 
-/** Resolve a single fetched field given the nested paths (if any) beneath it. */
-type FetchField<O extends Orm, F extends AbstractType, Tails extends string> = [
-	Tails,
-] extends [never]
-	? ResolveLink<O, F>
-	: ResolveNested<O, F, Tails>;
+/**
+ * Resolve a single fetched field given the nested paths (if any) beneath it. A
+ * link with a default keeps the mark, so a write that leaves it to its default
+ * still types it as present.
+ */
+type FetchField<
+	O extends Orm,
+	F extends AbstractType,
+	Tails extends string,
+> = KeepDefault<
+	F,
+	[Tails] extends [never] ? ResolveLink<O, F> : ResolveNested<O, F, Tails>
+>;
+
+/** `R`, marked as having a default when the field `F` it resolves has one. */
+type KeepDefault<F, R> = F extends HasDefault ? R & HasDefault : R;
 
 /**
  * Transform an ObjectType by resolving every fetched field. A field is resolved

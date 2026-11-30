@@ -16,6 +16,7 @@ import type { InsertQuery } from "../query/insert";
 import type { FetchedSchema, SelectQuery } from "../query/select";
 import type { UpdateQuery } from "../query/update";
 import type { UpsertQuery } from "../query/upsert";
+import type { FullWrite, NoWrite } from "../query/write-result";
 import type {
 	AbstractType,
 	ArrayType,
@@ -140,7 +141,10 @@ type ModelCreate<
 	O,
 	WorkableContext<O>,
 	ModelTableName<O, S>,
-	ModelSchemaForClass<S, C>["schema"]
+	ModelSchemaForClass<S, C>["schema"],
+	false,
+	NoWrite,
+	ModelSelectRow<O, S, C>
 >;
 type ModelInsert<
 	O extends UnboundOrm,
@@ -150,7 +154,9 @@ type ModelInsert<
 	O,
 	WorkableContext<O>,
 	ModelTableName<O, S>,
-	ModelSchemaForClass<S, C>["schema"]
+	ModelSchemaForClass<S, C>["schema"],
+	FullWrite,
+	ModelSelectRow<O, S, C>
 >;
 type ModelUpdate<
 	O extends UnboundOrm,
@@ -160,7 +166,10 @@ type ModelUpdate<
 	O,
 	WorkableContext<O>,
 	ModelTableName<O, S>,
-	ModelSchemaForClass<S, C>["schema"]
+	ModelSchemaForClass<S, C>["schema"],
+	false,
+	NoWrite,
+	ModelSelectRow<O, S, C>
 >;
 type ModelUpsert<
 	O extends UnboundOrm,
@@ -170,7 +179,10 @@ type ModelUpsert<
 	O,
 	WorkableContext<O>,
 	ModelTableName<O, S>,
-	ModelSchemaForClass<S, C>["schema"]
+	ModelSchemaForClass<S, C>["schema"],
+	false,
+	NoWrite,
+	ModelSelectRow<O, S, C>
 >;
 type ModelDelete<
 	O extends UnboundOrm,

@@ -322,7 +322,8 @@ function diffFields(
 				kind: "field.modify",
 				target: `${schema.tb}.${field.name}`,
 				up: [defineField(schema.tb, field, { ...render, overwrite: true })],
-				down: [`${stored};`],
+				// The stored definition, over the one this puts in its place.
+				down: [overwriteStored(stored)],
 			});
 		}
 	}
@@ -345,9 +346,7 @@ function diffFields(
 				target: `${schema.tb}.${field.name}`,
 				up: [overwrites[index]?.sql ?? field.sql],
 				// The stored definition, over the one this puts in its place.
-				down: [
-					`${stored.replace(/^DEFINE FIELD /i, "DEFINE FIELD OVERWRITE ")};`,
-				],
+				down: [overwriteStored(stored)],
 			});
 		}
 	}
@@ -363,6 +362,14 @@ function diffFields(
 	);
 
 	return changes;
+}
+
+/**
+ * A field's stored definition, to restore over the one a migration put in its
+ * place: `DEFINE FIELD` fails on a field that exists, so it overwrites.
+ */
+function overwriteStored(stored: string): string {
+	return `${stored.replace(/^DEFINE FIELD /i, "DEFINE FIELD OVERWRITE ")};`;
 }
 
 /**

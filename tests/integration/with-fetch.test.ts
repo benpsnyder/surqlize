@@ -1,12 +1,13 @@
 /**
  * `table.withFetch()`: a select fetches the relations its table names, through
  * the Promise API and `surqlize/effect`, and `.fetch()` / `.withoutFetch()`
- * add to them or drop them.
+ * add to them or drop them. What a write returns has them fetched too, while
+ * its input keeps taking record ids.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { ManagedRuntime } from "effect";
 import { BoundQuery, RecordId, Surreal } from "surrealdb";
-import { orm, t, table } from "../../src";
+import { edge, orm, t, table } from "../../src";
 import { orm as effectOrm } from "../../src/effect";
 import {
 	connectSurreal,
@@ -27,6 +28,9 @@ const comment = table("comment", {
 	author: t.record("user"),
 	category: t.option(t.record("category")),
 }).withFetch("author", "author.org");
+const wrote = edge("user", "wrote", "comment", {
+	at: t.option(t.string()),
+}).withFetch("in");
 
 const SETUP = /* surql */ `
 	CREATE organization:acme SET name = "Acme";
@@ -48,7 +52,7 @@ describe("table.withFetch() on the Promise API", () => {
 		},
 	});
 	const db = () =>
-		orm(getTestDb().surreal, organization, user, category, comment);
+		orm(getTestDb().surreal, organization, user, category, comment, wrote);
 
 	test("a select fetches the table's relations, nested ones included", async () => {
 		const [row] = await db().select("comment");
@@ -108,14 +112,116 @@ describe("table.withFetch() on the Promise API", () => {
 		expect(authors).toEqual([{ author: ada }]);
 	});
 
-	test("writes keep taking a record id", async () => {
+	test("writes take a record id and return the relations fetched", async () => {
+		const author = new RecordId("user", "ada");
 		const [created] = await db()
 			.create("comment", "two")
-			.set({ content: "Again", author: new RecordId("user", "ada") });
-		expect(created?.author).toEqual(new RecordId("user", "ada"));
+			.set({ content: "Again", author });
+		expect(created?.author).toEqual(ada);
+		expect(created?.author.org.name).toBe("Acme");
 		const row = await db().select(new RecordId("comment", "two")).only();
 		expect(row?.author).toEqual(ada);
-		await db().delete(new RecordId("comment", "two"));
+
+		const one = await db()
+			.create("comment", "three")
+			.only()
+			.content({ content: "Once", author });
+		expect(one?.author).toEqual(ada);
+
+		const [updated] = await db()
+			.update(new RecordId("comment", "two"))
+			.set({ content: "Changed" });
+		expect(updated?.content).toBe("Changed");
+		expect(updated?.author).toEqual(ada);
+
+		const merged = await db()
+			.update(new RecordId("comment", "three"))
+			.only()
+			.merge({ content: "Merged" });
+		expect(merged?.author).toEqual(ada);
+
+		const [upserted] = await db()
+			.upsert(new RecordId("comment", "four"))
+			.set({ content: "Upserted", author });
+		expect(upserted?.author).toEqual(ada);
+
+		const [inserted] = await db().insert("comment", {
+			id: new RecordId("comment", "five"),
+			content: "Inserted",
+			author,
+		});
+		expect(inserted?.author).toEqual(ada);
+
+		// The record stored keeps its link.
+		const stored = await db()
+			.select(new RecordId("comment", "five"))
+			.withoutFetch()
+			.only();
+		expect(stored?.author).toEqual(author);
+
+		for (const id of ["two", "three", "four", "five"]) {
+			await db().delete(new RecordId("comment", id));
+		}
+	});
+
+	test("a relate returns its edge with the edge's relations fetched", async () => {
+		const [edge] = await db()
+			.relate(
+				"wrote",
+				new RecordId("user", "ada"),
+				new RecordId("comment", "one"),
+			)
+			.set({ at: "today" });
+		expect(edge?.in).toEqual({
+			id: new RecordId("user", "ada"),
+			name: "Ada",
+			org: new RecordId("organization", "acme"),
+		});
+		expect(edge?.out).toEqual(new RecordId("comment", "one"));
+		expect(edge?.at).toBe("today");
+		await db().delete("wrote");
+	});
+
+	test("a write that returns no records, or projects, fetches nothing", async () => {
+		const author = new RecordId("user", "ada");
+		const [projected] = await db()
+			.create("comment", "six")
+			.set({ content: "Six", author })
+			.return((row) => ({ author: row.author }));
+		expect(projected).toEqual({ author });
+		const none = await db()
+			.update(new RecordId("comment", "six"))
+			.set({ content: "Quiet" })
+			.return("none");
+		expect(none).toEqual([]);
+		// An UPDATE's RETURN BEFORE gives the stored record, fetched.
+		const [before] = await db()
+			.update(new RecordId("comment", "six"))
+			.set({ content: "Loud" })
+			.return("before");
+		expect(before?.content).toBe("Quiet");
+		expect(before?.author).toEqual(ada);
+		await db().delete(new RecordId("comment", "six"));
+	});
+
+	test("writes in a batch and a transaction return the relations fetched", async () => {
+		const author = new RecordId("user", "ada");
+		const [created, updated] = await db().batch(
+			db().create("comment", "seven").set({ content: "Seven", author }),
+			db().update(new RecordId("comment", "seven")).set({ content: "7" }),
+		);
+		expect(created[0]?.author).toEqual(ada);
+		expect(updated[0]?.author).toEqual(ada);
+		const inTx = await db().transaction(async (tx) => {
+			const [row] = await tx
+				.create("comment", "eight")
+				.set({ content: "Eight", author });
+			return row;
+		});
+		expect(inTx?.author).toEqual(ada);
+		for (const id of ["seven", "eight"]) {
+			await db().delete(new RecordId("comment", id));
+		}
 	});
 
 	test("a live query fetches them too", async () => {
@@ -143,7 +249,7 @@ describe("table.withFetch() on the Promise API", () => {
 });
 
 describe("table.withFetch() on surqlize/effect", () => {
-	const db = effectOrm(organization, user, category, comment);
+	const db = effectOrm(organization, user, category, comment, wrote);
 	const makeRuntime = (namespace: string, database: string) =>
 		ManagedRuntime.make(surrealLayer({ namespace, database }));
 	let runtime: ReturnType<typeof makeRuntime>;
@@ -188,5 +294,29 @@ describe("table.withFetch() on surqlize/effect", () => {
 			db.execute(db.select("comment").withoutFetch()),
 		);
 		expect(plain?.author).toEqual(new RecordId("user", "ada"));
+	});
+
+	test("what a write returns has the relations fetched", async () => {
+		const author = new RecordId("user", "ada");
+		const [created] = await runtime.runPromise(
+			db.execute(
+				db.create("comment", "effect").set({ content: "Effect", author }),
+			),
+		);
+		expect(created?.author).toEqual(ada);
+		const upserted = await runtime.runPromise(
+			db.execute(
+				db
+					.upsert(new RecordId("comment", "effect"))
+					.only()
+					.set({ content: "Upserted" }),
+			),
+		);
+		expect(upserted?.author).toEqual(ada);
+		const [edge] = await runtime.runPromise(
+			db.execute(db.relate("wrote", author, new RecordId("comment", "effect"))),
+		);
+		expect(edge?.in.name).toBe("Ada");
+		expect(edge?.out).toEqual(new RecordId("comment", "effect"));
 	});
 });
