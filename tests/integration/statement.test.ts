@@ -147,4 +147,35 @@ describe("a query as a statement of the SDK's protocol", () => {
 		);
 		expect(count).toBe(adults.length);
 	});
+
+	test("it runs beside another producer's statement in one transaction", async () => {
+		const { db } = getTestDb();
+		const rename = statement({
+			text: "UPDATE $id SET name.first = $first RETURN VALUE name.first",
+			bind: (id: RecordId, first: string) => ok<Bindings>({ id, first }),
+			decode: (results) => ok(results[0] as readonly string[]),
+			classify: false,
+		});
+
+		const failure = await rejection(
+			db.transaction(async (tx) => {
+				await tx.execute(
+					db.update("user", "alice").set({ age: 99 }).statement(),
+				);
+				await tx.execute(rename, new RecordId("user", "alice"), "Alicia");
+				throw new Error("roll back");
+			}),
+		);
+		expect((failure as Error).message).toBe("roll back");
+		const [kept] = await db.select("user", "alice");
+		expect([kept!.age, kept!.name.first]).toEqual([30, "Alice"]);
+
+		const first = await db.transaction(async (tx) => {
+			await tx.execute(db.update("user", "alice").set({ age: 31 }).statement());
+			return tx.execute(rename, new RecordId("user", "alice"), "Alicia");
+		});
+		expect(first).toEqual(["Alicia"]);
+		const [changed] = await db.select("user", "alice");
+		expect([changed!.age, changed!.name.first]).toEqual([31, "Alicia"]);
+	});
 });
