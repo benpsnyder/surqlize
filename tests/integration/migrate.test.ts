@@ -113,6 +113,25 @@ describe("Applying and reversing migrations", () => {
 		expect(await applied(db().surreal)).toHaveLength(1);
 	});
 
+	test("rollback restores a field the last migration changed", async () => {
+		await migrate(db().surreal, [table("user", { age: t.int() })]);
+		await migrate(db().surreal, [table("user", { age: t.int().default(0) })]);
+		const age = async () => {
+			const [info] = await db().surreal.query("INFO FOR TABLE user;", {
+				decoder: TableInfo,
+			});
+			return info.fields.age;
+		};
+		expect(await age()).toContain("DEFAULT 0");
+
+		expect(await rollback(db().surreal)).not.toBeNull();
+		expect(await age()).toContain("TYPE int");
+		expect(await age()).not.toContain("DEFAULT");
+		expect(await applied(db().surreal)).toHaveLength(1);
+		const pending = await plan(db().surreal, [table("user", { age: t.int() })]);
+		expect(pending.up).toEqual([]);
+	});
+
 	test("rollback returns null when there is no history", async () => {
 		expect(await rollback(db().surreal)).toBeNull();
 	});

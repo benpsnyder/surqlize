@@ -115,11 +115,11 @@ describe("A changed field", () => {
 		]);
 	});
 
-	test("rolls back to the stored definition verbatim", () => {
+	test("rolls back to the stored definition, overwriting the new one", () => {
 		const result = diff([table("user", { age: t.int().default(0) })], current);
 
 		expect(result.down).toContain(
-			"DEFINE FIELD age ON user TYPE int PERMISSIONS FULL;",
+			"DEFINE FIELD OVERWRITE age ON user TYPE int PERMISSIONS FULL;",
 		);
 	});
 });
