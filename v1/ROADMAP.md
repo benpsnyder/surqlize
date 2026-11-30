@@ -66,8 +66,8 @@ Done when no `async`, `await` or `new Promise` remains outside the Promise facad
 - ⬜ Composition with surrealkit: its generated schema and statements as layers the Effect core composes with. Decide and record the one source of truth for the schema (surrealkit's generated schema becoming surqlize's tables, or surqlize reading surrealkit's descriptors), then run surrealkit's statements and surqlize's queries in one transaction. It needs `effect-surrealkit` on the surrealdb 3.0 SDK, which comes first, in surrealkit's own alpha.
 - ⬜ `.withFetch()`: a relation's records fetched with the query that reaches them, typed by what is fetched ([surrealdb/surqlize#107](https://github.com/surrealdb/surqlize/issues/107)).
 - ⬜ Model helpers: a table bound to a class, with the class's queries and methods ([surrealdb/surqlize#106](https://github.com/surrealdb/surqlize/pull/106)).
-- ⬜ Computed fields in schema statements and migrations, those written as raw SurrealQL included ([surrealdb/surqlize#108](https://github.com/surrealdb/surqlize/issues/108), [#117](https://github.com/surrealdb/surqlize/pull/117)).
-- ⬜ The migrator reads `IN` and `INSIDE`, a parenthesised `THROW` and a field named `permissions` the way the server writes them ([surrealdb/surqlize#116](https://github.com/surrealdb/surqlize/pull/116)).
+- ✅ Computed fields in schema statements and migrations, those written as raw SurrealQL included ([surrealdb/surqlize#108](https://github.com/surrealdb/surqlize/issues/108), [#117](https://github.com/surrealdb/surqlize/pull/117)).
+- ✅ The migrator reads `IN` and `INSIDE`, a parenthesised `THROW` and a field named `permissions` the way the server writes them ([surrealdb/surqlize#116](https://github.com/surrealdb/surqlize/pull/116)).
 - ⬜ Record access that verifies an external JWT ([surrealdb/surqlize#115](https://github.com/surrealdb/surqlize/pull/115)).
 - ⬜ SurrealDB 3.0.x: a record selected by its id inside the batch or transaction that wrote it comes back without its `id`. Work around it in the renderer, or document it, so 3.0.x users are not surprised.
 - ⬜ TypeScript 7: the five README examples it rejects compile there too.
