@@ -147,6 +147,30 @@ type Result = t.infer<typeof query>;
 
 `SurrealClient.connect()` resolves once the connection is open and signed in. The address is typed by its scheme, so a URL read from configuration goes through the SDK's `isWebSocketUrl()` first. Close the client with `surreal.close()`, or declare it with `await using`. The examples below call this client `surreal`, and an ORM over it `db`.
 
+### Connecting to a new namespace and database
+
+Two things about connecting with the 3.0 client, until the SDK changes them:
+
+- **The namespace and database given to `connect` must already exist.** `connect` resolves either way, and when they do not, a query that reads or writes a table fails with `SurrealNotFoundError`.
+- **Give `connect` your credentials as `auth`.** A client that connects without them, and signs in afterwards, logs `a session was restored unauthenticated after a reconnect` on its first connection, though nothing reconnected.
+
+So on a server where they may not exist yet, connect with `auth` alone, then define the namespace and database and select them with `use()`:
+
+```typescript
+import { Redacted } from "effect";
+import { Database, Namespace } from "surrealdb";
+import { SurrealClient } from "surrealdb/promise";
+
+const surreal = await SurrealClient.connect("ws://localhost:8000", {
+  auth: () => ({ username: "root", password: Redacted.make("root") }),
+});
+
+await surreal.query("DEFINE NAMESPACE IF NOT EXISTS app;");
+await surreal.use({ namespace: Namespace("app") });
+await surreal.query("DEFINE DATABASE IF NOT EXISTS main;");
+await surreal.use({ namespace: Namespace("app"), database: Database("main") });
+```
+
 ## Schema definition
 
 ### Tables
