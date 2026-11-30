@@ -78,6 +78,8 @@
 		"surrealdb": "github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.2",
 		"svelte": "^5.0.0",
 		"tsup": "^8.5.1",
+		"typescript": "~5.7.3",
+		"typescript-native": "npm:typescript@7.1.0-beta",
 		"vue": "^3.3.0"
 	},
 	"peerDependencies": {
@@ -109,6 +111,7 @@
 		"test:engine": "SURQLIZE_TARGET=engine bun test tests/integration/",
 		"test:readme": "bun test tests/readme/",
 		"type-check": "tsc --noEmit",
+		"type-check:ts7": "bun scripts/type-check-ts7.ts",
 		"bench": "bun benchmarks/bench.ts",
 		"qc": "biome check .",
 		"qa": "biome check . --write",

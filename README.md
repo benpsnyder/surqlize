@@ -3080,6 +3080,7 @@ bun run test:readme        # Type-check the TypeScript examples in this README
 bun run test:integration   # Integration tests (requires SurrealDB)
 bun run test:engine        # Integration tests on the embedded engine, no server
 bun run type-check         # TypeScript type checking
+bun run type-check:ts7     # The type tests and README blocks with TypeScript 7, against dist/
 bun run bench              # Query construction benchmarks
 
 # Lint and format
