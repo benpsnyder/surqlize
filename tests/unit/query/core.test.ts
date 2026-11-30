@@ -144,7 +144,8 @@ describe("the core", () => {
 		expect(sends).toBe(1);
 	});
 
-	test("no async, await or new Promise outside the Promise facade's edge", () => {
+	// `effect/index.ts` is left to the store's own work: its `makeStore` is not the core's.
+	test("no async, await or new Promise in the core, its facade or the ORM", () => {
 		const root = join(import.meta.dir, "../../../src");
 		const code = (file: string) =>
 			readFileSync(join(root, file), "utf8")
@@ -164,18 +165,16 @@ describe("the core", () => {
 			"schema/orm.ts",
 		];
 		for (const file of files) {
-			expect({ file, found: code(file).match(/\basync\b|\bawait\b/g) }).toEqual(
-				{ file, found: null },
-			);
+			expect({
+				file,
+				found: code(file).match(/(?<![.\w])(?:async|await)\b/g),
+			}).toEqual({ file, found: null });
 		}
-		const withoutEdge = files.filter((file) => file !== "schema/orm.ts");
-		for (const file of withoutEdge) {
+		for (const file of files) {
 			expect({ file, found: code(file).match(/new Promise\b/g) }).toEqual({
 				file,
 				found: null,
 			});
 		}
-		// The manual form of `transaction()` holds the caller's two Promises.
-		expect(code("schema/orm.ts").match(/new Promise\b/g)).toHaveLength(2);
 	});
 });

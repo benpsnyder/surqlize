@@ -137,6 +137,16 @@ export const onSurreal = <A, E, R>(
  */
 const wrapped = new WeakSet<object>();
 
+/**
+ * What a Promise of the caller rejected with, carried through an Effect's
+ * error channel until the facade rejects with it again.
+ */
+export const wrap = (thrown: unknown): unknown => {
+	const carrier = { cause: thrown };
+	wrapped.add(carrier);
+	return carrier;
+};
+
 /** What the core wrapped, unwrapped; anything else as it is. */
 export const unwrapped = (error: unknown): unknown =>
 	typeof error === "object" && error !== null && wrapped.has(error)

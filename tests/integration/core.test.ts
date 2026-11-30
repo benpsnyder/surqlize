@@ -52,6 +52,25 @@ describe("the core under the Promise ORM", () => {
 		expect(runs).toBe(4);
 		expect(await db.run(double, [21])).toBe(42);
 		expect(runs).toBe(5);
+
+		// A transaction is one Effect of the core: its queries run inside it.
+		const names = await db.transaction(async (tx) => {
+			await tx.create("user", "grace").content({ name: "Grace", age: 45 });
+			return (await tx.select("user")).map((row) => row.name).sort();
+		});
+		expect(names).toEqual(["Ada", "Grace"]);
+		expect(runs).toBe(6);
+		const tx = await db.transaction();
+		await tx.create("user", "alan").content({ name: "Alan", age: 41 });
+		await tx.commit();
+		expect(runs).toBe(7);
+		expect(await db.select("user")).toHaveLength(3);
+		const cancelled = await db.transaction();
+		await cancelled.create("user", "eve").content({ name: "Eve", age: 1 });
+		await cancelled.cancel();
+		// Seven, the select after the commit, and the cancelled transaction.
+		expect(runs).toBe(9);
+		expect(await db.select("user")).toHaveLength(3);
 	});
 
 	test("an aborted signal interrupts a query between its retries", async () => {

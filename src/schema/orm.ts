@@ -23,14 +23,13 @@ import {
 } from "../query/core";
 import { CreateQuery } from "../query/create";
 import { DeleteQuery } from "../query/delete";
-import { runFacade } from "../query/facade";
+import { runFacade, runTransaction } from "../query/facade";
 import { InsertQuery } from "../query/insert";
 import { LiveQuery } from "../query/live";
 import { type RelateEndpoint, RelateQuery } from "../query/relate";
 import {
 	type AnyConnection,
 	addSignal,
-	callOptions,
 	type RequestOptions,
 	type SurrealConnection,
 	type SurrealHandle,
@@ -769,102 +768,24 @@ export class Orm<
 	transaction(): Promise<Transaction<T>>;
 
 	// Method
-	//
-	// The Promise facade's edge for a transaction: the SDK's `withTransaction`
-	// of the client or session runs it, an Effect of the SDK's own, and each
-	// query of the body runs the core's Effect on the transaction's handle.
 	transaction<R>(
 		cb?: (tx: Transaction<T>) => Promise<R>,
 	): Promise<Transaction<T> | R> {
 		// Dynamic import to avoid circular dependency
 		// (Transaction extends Orm)
-		return import("../query/transaction").then(
-			({ Transaction: Tx }): PromiseLike<Transaction<T> | R> => {
-				const session = sessionOf(this.surreal, "transaction()");
-				const options = { validate: this.validation, request: this.request };
-
-				if (cb) {
-					return session.withTransaction(
-						(handle) =>
-							cb(
-								new Tx<T>(
-									handle,
-									{
-										commit: () => Promise.reject(callbackEnds("commit")),
-										cancel: () => Promise.reject(callbackEnds("cancel")),
-									},
-									this.tables,
-									this.lookup,
-									options,
-								),
-							),
-						callOptions(this.request),
-					);
-				}
-
-				// The manual form: the SDK commits when the body resolves and cancels
-				// when it rejects, so the body holds the transaction open until
-				// `commit()` or `cancel()` settles it, and they wait for the SDK's
-				// answer. Its two Promises are the edge: the caller holds them.
-				let end!: (commit: boolean) => void;
-				const ended = new Promise<boolean>((resolve) => {
-					end = resolve;
-				});
-				const cancelled = new CancelledTransaction();
-				let opened!: (tx: Transaction<T>) => void;
-				const ready = new Promise<Transaction<T>>((resolve) => {
-					opened = resolve;
-				});
-				const outcome = Promise.resolve(
-					session.withTransaction((handle) => {
-						opened(
-							new Tx<T>(
-								handle,
-								{
-									commit: () => {
-										end(true);
-										return outcome;
-									},
-									cancel: () => {
-										end(false);
-										return outcome.catch((error: unknown) => {
-											if (error !== cancelled) throw error;
-										});
-									},
-								},
-								this.tables,
-								this.lookup,
-								options,
-							),
-						);
-						return ended.then((commit) => {
-							if (!commit) throw cancelled;
-						});
-					}, callOptions(this.request)),
-				);
-				return Promise.race([
-					ready,
-					outcome.then((): never => {
-						throw new OrmError("The transaction ended before it began");
+		return import("../query/transaction").then(({ Transaction: Tx }) =>
+			runTransaction<Transaction<T>, R>(
+				sessionOf(this.surreal, "transaction()"),
+				this.request,
+				(handle, control) =>
+					new Tx<T>(handle, control, this.tables, this.lookup, {
+						validate: this.validation,
+						request: this.request,
 					}),
-				]);
-			},
+				cb,
+			),
 		);
 	}
-}
-
-/** What the body of a manual transaction rejects with, so that the SDK cancels it. */
-class CancelledTransaction extends Error {
-	constructor() {
-		super("The transaction was cancelled");
-	}
-}
-
-/** A callback transaction ends with its callback: it has no commit or cancel. */
-function callbackEnds(what: "commit" | "cancel"): OrmError {
-	return new OrmError(
-		`${what}() cannot be called in the callback form of transaction(): the transaction commits when the callback resolves and is cancelled when it rejects.`,
-	);
 }
 
 /**

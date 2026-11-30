@@ -15,8 +15,8 @@ import type { SurrealTransactionHandle } from "./request.ts";
  * rejects, so these settle the body that holds the transaction open.
  */
 export type TransactionControl = {
-	readonly commit: () => Promise<void>;
-	readonly cancel: () => Promise<void>;
+	readonly commit: () => Promise<unknown>;
+	readonly cancel: () => Promise<unknown>;
 };
 
 /**
