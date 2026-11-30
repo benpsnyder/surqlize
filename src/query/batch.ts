@@ -1,13 +1,14 @@
-import { BoundQuery, type RetryValue } from "surrealdb";
+import { BoundQuery } from "surrealdb";
 import type { DisplayContext } from "../utils/display.ts";
 import { displayContext } from "../utils/display.ts";
 import { __display } from "../utils/workable.ts";
 import type { Query } from "./abstract.ts";
 import {
 	addSignal,
-	bindSignals,
 	type RequestOptions,
+	type RetryValue,
 	type SurrealConnection,
+	sendWith,
 	withSdkDiagnosis,
 } from "./request.ts";
 
@@ -85,8 +86,8 @@ export class BatchQuery<Q extends Query<any, any>[]> {
 
 	/**
 	 * Re-send the whole batch when it fails because of a conflict with a
-	 * concurrent transaction. Defaults to the connection's retry behaviour; pass
-	 * options to override it, or `false` to turn it off.
+	 * concurrent transaction, with backoff. Without it a batch is sent once; pass
+	 * options to tune the retries, or `false` to turn them off.
 	 *
 	 * Conflicts are recognised from the structured `TransactionConflict` error
 	 * that SurrealDB 3.1.0 and later report. For earlier servers, pass a
@@ -100,20 +101,21 @@ export class BatchQuery<Q extends Query<any, any>[]> {
 		for (const q of this.queries) q.assertInput();
 		const ctx = displayContext();
 		const statements = this.statements(ctx);
-		const connection = bindSignals(this.surreal, this.options);
+		const connection = this.surreal;
 		// The SDK wraps the statements in BEGIN/COMMIT itself and resolves to one
-		// result per statement — and each query here is exactly one statement. It
-		// resolves an empty list to `[]`, but rejects an empty statement.
-		const queries =
+		// result per statement — and each query here is exactly one statement. An
+		// empty batch sends nothing.
+		const results =
 			statements.length === 0
 				? []
-				: [new BoundQuery(statements.join("; "), ctx.variables)];
-		const results = await withSdkDiagnosis(connection, () =>
-			connection.transaction<unknown[]>(queries, {
-				retry: this.options.retry,
-				requestTimeout: this.options.requestTimeout,
-			}),
-		);
+				: await withSdkDiagnosis(connection, () =>
+						sendWith(this.options, (call) =>
+							connection.transaction(
+								[new BoundQuery(statements.join("; "), ctx.variables)],
+								call,
+							),
+						),
+					);
 		return results.map((result, i) => {
 			return this.queries[i]!.parseResult(result);
 		}) as BatchResult<Q>;
