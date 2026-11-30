@@ -863,6 +863,18 @@ export function orm(
 	surreal: AnyConnection,
 	...args: AnyTable[] | [SchemaMap]
 ): Orm {
+	return ormOver(surreal, args);
+}
+
+/**
+ * The {@link Orm} over `surreal` of the schemas `args` gives, as `orm()` takes
+ * them: one by one, or in a {@link SchemaMap}. `surqlize/effect` makes its
+ * builders' ORM with it.
+ */
+export function ormOver(
+	surreal: SurrealHandle,
+	args: AnyTable[] | [SchemaMap],
+): Orm {
 	const tables: AnyTable[] =
 		args.length === 1 && isSchemaMap(args[0])
 			? Object.values(args[0])

@@ -32,8 +32,8 @@ Done when a fresh Bun project and a fresh pnpm workspace each install alpha.1 an
 - ⬜ An entry that takes the SDK's `Surreal` service from its layers:
   - queries, batches and transactions are `Effect`s that fail with the SDK's tagged errors;
   - live queries and the store's changes are `Stream`s.
-- ⬜ The Promise API stays, built on the same core.
-- ⬜ Type tests that hold each entry's requirements and error channel exactly, and the SDK's capability gates.
+- ✅ The Promise API stays, built on the same core.
+- ✅ Type tests that hold each entry's requirements and error channel exactly, and the SDK's capability gates.
 - ⬜ An Effect section in the README, whose examples are compiled and run.
 
 ### 4. Statements

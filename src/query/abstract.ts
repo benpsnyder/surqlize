@@ -337,36 +337,44 @@ export class PreparedQuery<T> extends BoundQueryBase {
 		parse: (value: unknown) => T,
 	) {
 		super(query, bindings);
-		this.decoder = {
-			"~standard": {
-				version: 1,
-				vendor: "surqlize",
-				validate(value) {
-					if (!Array.isArray(value) || value.length !== 1) {
-						return {
-							issues: [
-								{
-									message: `Expected one statement's answer, got ${Array.isArray(value) ? value.length : typeof value}`,
-								},
-							],
-						};
-					}
-					try {
-						return { value: [parse(value[0])] as const };
-					} catch (error) {
-						return {
-							issues: [
-								{
-									message:
-										error instanceof Error ? error.message : String(error),
-								},
-							],
-						};
-					}
-				},
-			},
-		};
+		this.decoder = decoderOf((value) => {
+			if (!Array.isArray(value) || value.length !== 1) {
+				throw new Error(
+					`Expected one statement's answer, got ${Array.isArray(value) ? value.length : typeof value}`,
+				);
+			}
+			return [parse(value[0])] as const;
+		});
 	}
+}
+
+/**
+ * A Standard Schema whose output is what `parse` makes of a value, and whose
+ * one issue is what `parse` threw. The SDK takes it as a call's `decoder`, and
+ * fails the call with its `SurrealDecodeError` when `parse` throws.
+ */
+export function decoderOf<T>(
+	parse: (value: unknown) => T,
+): StandardSchemaV1<unknown, T> {
+	return {
+		"~standard": {
+			version: 1,
+			vendor: "surqlize",
+			validate(value) {
+				try {
+					return { value: parse(value) };
+				} catch (error) {
+					return {
+						issues: [
+							{
+								message: error instanceof Error ? error.message : String(error),
+							},
+						],
+					};
+				}
+			},
+		},
+	};
 }
 
 type Then<Q extends { type: unknown }> = <
