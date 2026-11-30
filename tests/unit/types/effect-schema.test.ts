@@ -23,6 +23,7 @@ import {
 	t,
 	table,
 } from "../../../src";
+import { parseWritten } from "../../../src/query/write-result";
 
 /** A string the database stores in upper case: its Schema converts on decode. */
 class Upper extends StringType {
@@ -180,6 +181,20 @@ describe("the Effect Schema of a table", () => {
 		});
 		expect(row).toBeInstanceOf(Person);
 		expect(row.greeting).toBe("hi Bo");
+	});
+
+	test("a write's returned rows decode through their fields' Schemas", () => {
+		const rows = t.array(t.object({ code: new Upper(), born: t.date() }));
+		const at = new Date("2024-01-02T03:04:05Z");
+		const [first, second] = parseWritten(rows, [
+			{ code: "a", born: new DateTime(at) },
+			{ code: "b" },
+		]) as Record<string, unknown>[];
+		expect(first).toEqual({ code: "A", born: at });
+		expect(second).toEqual({ code: "B" });
+		expect(() => parseWritten(rows, [{ born: "soon" }])).toThrow(
+			"Expected Date but found soon",
+		);
 	});
 
 	test("an edge's Schema holds in and out", () => {
