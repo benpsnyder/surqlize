@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Effect } from "effect";
-import { __type, edge, orm, t, table } from "surqlize";
+import { __type, edge, expr, orm, t, table } from "surqlize";
 import { orm as effectOrm } from "surqlize/effect";
 import type { RecordId } from "surrealdb";
 import { testClient } from "../client";
@@ -32,8 +32,12 @@ const comment = table("comment", {
 	category: t.option(t.record("category")),
 }).withFetch("author", "author.org");
 const wrote = edge("user", "wrote", "comment", {}).withFetch("in");
+const note = table("note", {
+	text: t.string(),
+	author: t.record("user").default(expr("user:ada")),
+}).withFetch("author");
 
-const db = orm(client, organization, user, category, comment, wrote);
+const db = orm(client, organization, user, category, comment, wrote, note);
 
 /** The row type a query resolves to, for a query that is not `.only()`. */
 type RowOf<Q> = Q extends { [__type]: { infer: (infer R)[] } } ? R : never;
@@ -179,6 +183,12 @@ describe("withFetch() row types", () => {
 		assertType<Equal<RowOf<typeof related>["in"], User>>();
 		assertType<Equal<RowOf<typeof related>["out"], RecordId<"comment">>>();
 		expect(related.toString()).toContain(") FETCH in)");
+	});
+
+	test("a fetched link a create leaves to its default is in the result", () => {
+		const created = db.create("note").set({ text: "Hi" });
+		assertType<Equal<RowOf<typeof created>["author"], User>>();
+		expect(created.toString()).toContain(") FETCH author)");
 	});
 
 	test("a write that returns no records, or projects, fetches nothing", () => {
