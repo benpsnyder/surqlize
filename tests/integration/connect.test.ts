@@ -1,11 +1,13 @@
 /**
  * The README's advice for connecting to a namespace and database that may not
- * exist yet, run against the server, beside the two behaviours of the SDK's
- * client it works around. When the SDK changes either, its test below fails,
- * and the README's section on it can go.
+ * exist yet, run against the server, beside the reconnect message of the SDK's
+ * client it works around. When the SDK changes that, its test below fails.
+ *
+ * Whether a query on a namespace and database given to `connect` that do not
+ * exist is refused depends on how the server is set up, so no test pins it.
  */
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { Database, Namespace, SurrealNotFoundError } from "surrealdb";
+import { Database, Namespace } from "surrealdb";
 import { SurrealClient } from "surrealdb/promise";
 import { orm, t, table } from "../../src";
 import { rootCredentials, surrealUrl } from "../helpers/db";
@@ -81,20 +83,6 @@ serverDescribe("a server's address, its users and its sign-in")(
 			expect(restored).toBe(0);
 			expect(lines.filter((line) => line.includes(RESTORED_MESSAGE))).toEqual(
 				[],
-			);
-		});
-
-		test("the SDK: a namespace and database given to connect must already exist", async () => {
-			const { namespace, database } = freshNames();
-			const surreal = await SurrealClient.connect(surrealUrl(), {
-				auth: rootCredentials,
-				namespace: Namespace(namespace),
-				database: Database(database),
-			});
-			removals.push(() => surreal.close());
-
-			await expect(surreal.query("CREATE note:1;")).rejects.toBeInstanceOf(
-				SurrealNotFoundError,
 			);
 		});
 

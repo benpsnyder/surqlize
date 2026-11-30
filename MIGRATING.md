@@ -85,7 +85,7 @@ const db = orm(surreal, user);
 
 - Close the client with `surreal.close()`, or declare it with `await using`.
 - The address is typed by its scheme. A URL read from configuration goes through the SDK's `isWebSocketUrl()` first.
-- In `3.0.0-alpha.2`, a namespace and database given to `connect` must already exist. Over WebSocket, `await surreal.use({ namespace, database })` after connecting creates them.
+- In `3.0.0-alpha.2`, a namespace and database given to `connect` should already exist: a query on ones that do not may be refused, depending on the server. Over WebSocket, `await surreal.use({ namespace, database })` after connecting creates them.
 
 ### No unconnected client
 

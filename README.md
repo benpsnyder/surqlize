@@ -237,7 +237,7 @@ An engine has no users, so the client signs in as no one and may do anything. It
 
 Two things about connecting with the 3.0 client, until the SDK changes them:
 
-- **The namespace and database given to `connect` must already exist.** `connect` resolves either way, and when they do not, a query that reads or writes a table fails with `SurrealNotFoundError`.
+- **The namespace and database given to `connect` should already exist.** `connect` resolves either way, and when they do not, a query that reads or writes a table may be refused with `SurrealNotFoundError`, depending on the server.
 - **Give `connect` your credentials as `auth`.** A client that connects without them, and signs in afterwards, logs `a session was restored unauthenticated after a reconnect` on its first connection, though nothing reconnected.
 
 So on a server where they may not exist yet, connect with `auth` alone, then define the namespace and database and select them with `use()`:
