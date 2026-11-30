@@ -131,6 +131,16 @@ describe("withFetch() row types", () => {
 		});
 	});
 
+	test("a live query's value has them fetched", () => {
+		const live = db.live("comment");
+		type Value = (typeof live)["entry"]["infer"];
+		assertType<Equal<Value["author"], Ada>>();
+		const more = db.live("comment").fetch("category");
+		type More = (typeof more)["entry"]["infer"];
+		assertType<Equal<More["author"], Ada>>();
+		expect(more.toString()).toContain("FETCH author, author.org, category");
+	});
+
 	test("a table without withFetch() is as it was", () => {
 		const query = db.select("user");
 		type Row = (typeof query)["entry"]["infer"];

@@ -118,6 +118,24 @@ describe("table.withFetch() on the Promise API", () => {
 		await db().delete(new RecordId("comment", "two"));
 	});
 
+	test("a live query fetches them too", async () => {
+		const sub = await db().live("comment");
+		const received = new Promise<unknown>((resolve) => {
+			const off = sub.subscribe((message) => {
+				if (message.action !== "CREATE") return;
+				off();
+				resolve(message.value);
+			});
+		});
+		await db()
+			.create("comment", "live")
+			.set({ content: "Live", author: new RecordId("user", "ada") });
+		const value = (await received) as { author: typeof ada };
+		expect(value.author).toEqual(ada);
+		await sub.kill();
+		await db().delete(new RecordId("comment", "live"));
+	}, 15_000);
+
 	test("a table without withFetch() fetches nothing", async () => {
 		const [row] = await db().select("user");
 		expect(row?.org).toEqual(new RecordId("organization", "acme"));
