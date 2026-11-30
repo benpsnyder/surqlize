@@ -1,5 +1,5 @@
 import { OrmError } from "../error";
-import type { SurrealConnection } from "../query/request";
+import type { AnyConnection } from "../query/request";
 import type { EntityKind } from "../schema/ddl/entities";
 
 /** A table as the database currently has it, with its definitions verbatim. */
@@ -68,7 +68,7 @@ export const MIGRATIONS_TABLE = "_migrations";
  * @returns Every table, with its fields, indexes and events
  */
 export async function introspect(
-	surreal: SurrealConnection,
+	surreal: AnyConnection,
 ): Promise<CurrentSchema> {
 	const [dbAnswer] = await surreal.query("INFO FOR DB;");
 	const dbInfo: DbInfo = definitions(dbAnswer, "INFO FOR DB");

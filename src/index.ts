@@ -24,6 +24,10 @@ export type {
 } from "./query/object-filter";
 export * from "./query/relate";
 export type {
+	AnyConnection,
+	MissingCapability,
+	Needs,
+	OrmCapability,
 	RetryOptions,
 	RetryValue,
 	SurrealConnection,
