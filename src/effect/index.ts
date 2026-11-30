@@ -28,7 +28,6 @@ import {
 	type CallFailure,
 	type Capability,
 	type LiveEvent,
-	LiveQueryId,
 	type Queryable,
 	Surreal,
 	SurrealDecodeError,
@@ -38,13 +37,12 @@ import {
 	type TransactionFailure,
 	type TransactionHandle,
 	type TransactionOptions,
-	Uuid,
 } from "surrealdb";
 import { SurrealClient } from "surrealdb/promise";
 import { OrmError, ValidationError } from "../error";
-import { decoderOf, type Query } from "../query/abstract";
+import type { Query } from "../query/abstract";
 import { BatchQuery, type BatchResult } from "../query/batch";
-import type { LiveQuery } from "../query/live";
+import { type LiveQuery, registerLive } from "../query/live";
 import type { AnyConnection } from "../query/request";
 import {
 	type AnyTable,
@@ -172,6 +170,7 @@ const detached: AnyConnection = (() => {
 		liveOf: refuse("liveOf"),
 		transaction: refuse("transaction"),
 		withTransaction: refuse("withTransaction"),
+		runEffect: refuse("runEffect"),
 	};
 })();
 
@@ -343,29 +342,11 @@ export class EffectOrm<T extends AnyTable[] = AnyTable[]> {
 	> {
 		return Stream.unwrap(
 			Effect.gen(function* () {
-				const db = yield* Surreal;
 				const plan = yield* build(() => query.plan());
-				const decoder = decoderOf(
+				const live = yield* registerLive(
+					plan,
 					(raw): LiveValue<Q> => query.decodeValue(raw),
 				);
-				if (plan.managed !== undefined) {
-					const live = yield* db.live(plan.managed.resource, {
-						...plan.managed.fields,
-						decoder,
-					});
-					return live.events;
-				}
-				const [uuid] = yield* db.query(plan.query);
-				if (!(uuid instanceof Uuid)) {
-					return yield* Effect.fail(
-						plainOrmError(
-							`LIVE SELECT answered ${typeof uuid}, not the id of a live query`,
-						),
-					);
-				}
-				const live = yield* db.liveOf(LiveQueryId(uuid.toString()), {
-					decoder,
-				});
 				return live.events;
 			}),
 		);
