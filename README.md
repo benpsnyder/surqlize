@@ -38,15 +38,9 @@ A type-safe TypeScript ORM for SurrealDB that provides full type inference, a fl
 
 ## surqlize 1.0 alpha
 
-This branch is an alpha of surqlize 1.0. It is a proposal on a fork, not a SurrealDB release. It runs on the `surrealdb` 3.0 client, version `3.0.0-alpha.2`, which is not on npm yet. Bun and pnpm can install that client from the fork's package ref, and surqlize itself from this repository's tag:
+This branch is an alpha of surqlize 1.0. It is a proposal on a fork, not a SurrealDB release. It runs on the `surrealdb` 3.0 client, version `3.0.0-alpha.2`, which is not on npm yet. Bun and pnpm install that client, and surqlize itself, from git: see [Installation](#installation).
 
-```bash
-bun add surqlize@github:benpsnyder/surqlize#v1.0.0-alpha.0 surrealdb@github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.2 effect
-# or
-pnpm add surqlize@github:benpsnyder/surqlize#v1.0.0-alpha.0 surrealdb@github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.2 effect
-```
-
-What changed for you, coming from surqlize on `surrealdb` 2.x:
+What changed for you, coming from surqlize on `surrealdb` 2.x (each change, with a before and after, is in [`MIGRATING.md`](MIGRATING.md)):
 
 - **The client.** `orm()` takes the `SurrealClient` that `SurrealClient.connect()` from `surrealdb/promise` gives over WebSocket, or a session from its `newSession()` or a session's `fork()`, where it took a 2.x `Surreal` or `SurrealSession`.
 - **Results typed by a decoder.** surqlize's queries are typed as before, but a call you make on the client itself answers `unknown` unless you give it a `decoder`, and any `t.*` type is one.
@@ -71,11 +65,68 @@ The query builder and the schema work as they did. Three things differ, each in 
 
 ## Installation
 
+surqlize 1.0 and the `surrealdb` 3.0 SDK are not on npm. Each installs from git, from a package ref: a tag whose commit holds only the built package, with no scripts and no development dependencies. Neither needs a build step or a build allowance.
+
+| Package | From |
+| --- | --- |
+| `surqlize` | `github:benpsnyder/surqlize#surqlize-1.0.0-alpha.1` |
+| `surrealdb` | `github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.2` |
+| `effect` | npm, `^4.1.7` |
+| `@surrealdb/node`, the embedded engine, if you use it | `github:benpsnyder/surrealdb.js#surrealdb-node-4.0.0-d337d2dd559b` |
+| `@surrealdb/node-native`, the engine's native addon | npm, `^4.0.0` |
+
+### Bun
+
 ```bash
-bun add surqlize
-# or
-npm install surqlize
+bun add surqlize@github:benpsnyder/surqlize#surqlize-1.0.0-alpha.1 \
+  surrealdb@github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.2 \
+  effect@^4.1.7
+
+# The embedded engine, if you use it
+bun add @surrealdb/node@github:benpsnyder/surrealdb.js#surrealdb-node-4.0.0-d337d2dd559b \
+  @surrealdb/node-native@^4.0.0
 ```
+
+None of these packages runs a script when it is installed, so none needs a `trustedDependencies` entry; `bun pm untrusted` lists none.
+
+### A pnpm workspace
+
+Name the refs once, in a named catalog in `pnpm-workspace.yaml`:
+
+```yaml
+packages:
+  - app
+
+catalogs:
+  surreal:
+    surqlize: github:benpsnyder/surqlize#surqlize-1.0.0-alpha.1
+    surrealdb: github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.2
+    effect: ^4.1.7
+    "@surrealdb/node": github:benpsnyder/surrealdb.js#surrealdb-node-4.0.0-d337d2dd559b
+    "@surrealdb/node-native": ^4.0.0
+```
+
+and take them from it in each project's `package.json`:
+
+```json
+{
+  "dependencies": {
+    "surqlize": "catalog:surreal",
+    "surrealdb": "catalog:surreal",
+    "effect": "catalog:surreal",
+    "@surrealdb/node": "catalog:surreal",
+    "@surrealdb/node-native": "catalog:surreal"
+  }
+}
+```
+
+Then `pnpm install`. None of these packages needs an `allowBuilds` entry.
+
+### Building from source
+
+A branch or commit of this repository, rather than its package ref, builds `dist/` with its `prepare` script when it is installed, so it needs a build allowance: Bun blocks the script unless `surqlize` is in `trustedDependencies`, and pnpm refuses the install (`ERR_PNPM_GIT_DEP_PREPARE_NOT_ALLOWED`) unless `surqlize` is in `allowBuilds`.
+
+A package ref is made from a commit with `bun run package-ref <commit> [--tag <name>]`: from a clean clone at that commit it installs, builds, and packs surqlize with `bun pm pack --ignore-scripts`, then writes a commit with no parent whose tree is exactly the packed package. With `--tag` it tags that commit `surqlize-<version>`, or `surqlize-<version>-<12 hex digits of the commit>` for a commit not yet released; it refuses a tag that exists here or on `origin`, and it never pushes.
 
 ### Requirements
 
