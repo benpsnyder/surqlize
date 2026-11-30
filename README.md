@@ -48,11 +48,11 @@ pnpm add surqlize@github:benpsnyder/surqlize#v1.0.0-alpha.0 surrealdb@github:ben
 
 What changed for you, coming from surqlize on `surrealdb` 2.x:
 
-- **The client.** `orm()` takes the `SurrealClient` that `SurrealClient.connect()` from `surrealdb/promise` gives, or a session from its `newSession()` or a session's `fork()`, where it took a 2.x `Surreal` or `SurrealSession`.
+- **The client.** `orm()` takes the `SurrealClient` that `SurrealClient.connect()` from `surrealdb/promise` gives over WebSocket, or a session from its `newSession()` or a session's `fork()`, where it took a 2.x `Surreal` or `SurrealSession`.
 - **Results typed by a decoder.** surqlize's queries are typed as before, but a call you make on the client itself answers `unknown` unless you give it a `decoder`, and any `t.*` type is one.
 - **The error names.** The SDK's errors now carry a `Surreal` prefix, such as `SurrealUnsuccessfulApiError`, `SurrealTimeoutError` and `SurrealNotFoundError`, and `isRetryableConflict` is now `isTransactionConflict`.
 
-Everything else in this README, the query builder and the schema included, works as it did. The SDK's own `MIGRATING.md` maps every 2.x call of the client to its 3.0 form.
+The query builder and the schema work as they did. Three things differ, each in its section: `orm()` takes no HTTP client, which has no sessions, [transactions](#transactions) or live queries; an unmanaged live query ends when its connection drops (see [Reconnecting](#reconnecting)); and [`.retry()`](#retrying-conflicts) has defaults of its own. The SDK's own `MIGRATING.md` maps every 2.x call of the client to its 3.0 form.
 
 ## Features
 
@@ -1127,7 +1127,7 @@ const [created, updated] = await b;
 
 ## Transactions
 
-Open a server-side transaction, execute queries one-by-one with intermediate results, and decide whether to commit or cancel based on the outcomes. Both forms below run on the SDK's `withTransaction()`, which needs a session, so the ORM's client must be a WebSocket connection.
+Open a server-side transaction, execute queries one-by-one with intermediate results, and decide whether to commit or cancel based on the outcomes. Both forms below run on the SDK's `withTransaction()`, which commits when the transaction's body ends without an error.
 
 ### Callback form (auto-commit/cancel)
 
