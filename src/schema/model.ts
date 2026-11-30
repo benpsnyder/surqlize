@@ -338,6 +338,12 @@ type ModelContextRegistrar = {
 	[registerModelContext]?: (context: ModelRuntimeContext) => void;
 };
 
+/** Copy a model's binding to its ORM onto `target`, a copy of it a store made. */
+export function copyModelContext(source: object, target: object): void {
+	const context = modelContexts.get(source);
+	if (context) setModelContext(target, { ...context });
+}
+
 /** The lifecycle of a transaction opened on `parent`. */
 export function createModelTransactionLifecycle(
 	parent: UnboundOrm,
