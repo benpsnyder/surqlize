@@ -5,6 +5,7 @@ import { __display } from "../utils/workable.ts";
 import type { Query } from "./abstract.ts";
 import {
 	addSignal,
+	callOptions,
 	type RequestOptions,
 	type RetryValue,
 	type SurrealHandle,
@@ -105,7 +106,10 @@ export class BatchQuery<Q extends Query<any, any>[]> {
 		const connection = sessionOf(this.surreal, "batch()");
 		// The SDK wraps the statements in BEGIN/COMMIT itself and resolves to one
 		// result per statement — and each query here is exactly one statement. An
-		// empty batch sends nothing.
+		// empty batch sends nothing, but an aborted signal still rejects it, as it
+		// would a batch that had something to send.
+		if (statements.length === 0)
+			callOptions(this.options).signal?.throwIfAborted();
 		const results =
 			statements.length === 0
 				? []
