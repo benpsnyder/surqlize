@@ -15,8 +15,15 @@ import { OrmError } from "../error";
 import type { Query } from "../query/abstract";
 import { ApiClient } from "../query/api";
 import { BatchQuery } from "../query/batch";
+import {
+	type AnyStatement,
+	executeStatement,
+	executeText,
+	runFunction,
+} from "../query/core";
 import { CreateQuery } from "../query/create";
 import { DeleteQuery } from "../query/delete";
+import { runFacade } from "../query/facade";
 import { InsertQuery } from "../query/insert";
 import { LiveQuery } from "../query/live";
 import { type RelateEndpoint, RelateQuery } from "../query/relate";
@@ -27,7 +34,6 @@ import {
 	type RequestOptions,
 	type SurrealConnection,
 	type SurrealHandle,
-	sendWith,
 	sessionOf,
 } from "../query/request";
 import { SelectQuery } from "../query/select";
@@ -287,9 +293,7 @@ export class Orm<
 	 * await db.defineComputed();
 	 * ```
 	 */
-	async defineComputed(
-		...tables: (keyof this["tables"] & string)[]
-	): Promise<void> {
+	defineComputed(...tables: (keyof this["tables"] & string)[]): Promise<void> {
 		const names = tables.length > 0 ? tables : Object.keys(this.tables);
 		const statements = names.flatMap((name) => {
 			const schema = (this.tables as Record<string, AnyTable>)[name];
@@ -297,10 +301,10 @@ export class Orm<
 				? schema.computedStatements(this)
 				: [];
 		});
-		if (statements.length === 0) return;
-		await this.surreal.query(
-			`${statements.join(";\n")};`,
-			callOptions(this.request),
+		if (statements.length === 0) return Promise.resolve();
+		const text = `${statements.join(";\n")};`;
+		return runFacade(this.surreal, this.request, (port) =>
+			executeText(text, port, {}),
 		);
 	}
 
@@ -614,24 +618,29 @@ export class Orm<
 	 * const result = await db.run(greet, ["world"]); // typed as string
 	 * ```
 	 */
-	async run<P extends AbstractType[], R extends AbstractType>(
+	run<P extends AbstractType[], R extends AbstractType>(
 		fn: FunctionCallable<P, R>,
 		args?: InferParams<P>,
 	): Promise<R["infer"]> {
 		const schema = fn.schema;
-		if (this.validation) {
+		const check = (): void => {
+			if (!this.validation) return;
 			throwIfInvalid(
 				checkArgs(schema.params, args ?? []),
 				undefined,
 				`arguments for fn::${schema.name}`,
 			);
-		}
-		const result = await this.surreal.run(
-			`fn::${schema.name}`,
-			args as unknown[] | undefined,
-			callOptions(this.request),
+		};
+		return runFacade(this.surreal, this.request, (port) =>
+			runFunction(
+				schema.name,
+				args as unknown[] | undefined,
+				schema.returns,
+				check,
+				port,
+				{},
+			),
 		);
-		return schema.returns.parse(result);
 	}
 
 	/**
@@ -664,8 +673,8 @@ export class Orm<
 		>,
 		...args: NoInfer<Args>
 	): Promise<A> {
-		return sendWith(this.request, (call) =>
-			this.surreal.execute(statement, args, call),
+		return runFacade(this.surreal, this.request, (port) =>
+			executeStatement(statement as AnyStatement<A>, args, port, {}),
 		);
 	}
 
