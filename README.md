@@ -690,6 +690,25 @@ Record links wrapped in `option<…>` or `array<…>` are resolved too, so
 `fetch("tags")` on an `array<record<tag>>` field yields an array of full `tag`
 objects.
 
+A table can name the relations every select on it fetches with `.withFetch()`,
+nested paths included. Its selects and live queries fetch them and are typed
+so; `.fetch()` adds to them and `.withoutFetch()` drops them. Writes still take
+record ids, and return them, because SurrealDB 3 has no `FETCH` on `CREATE` or
+`UPDATE`. A `.where()` sees the stored link, because SurrealDB filters before
+it fetches.
+
+```typescript illustrative
+const comment = table("comment", {
+  content: t.string(),
+  author: t.record("user"),
+  category: t.option(t.record("category")),
+}).withFetch("author", "author.org");
+
+const comments = await db.select("comment");   // each author a user, with its org
+await db.select("comment").fetch("category");  // author, author.org and category
+await db.select("comment").withoutFetch();     // author: RecordId<"user">
+```
+
 #### Splitting arrays with SPLIT
 
 ```typescript
