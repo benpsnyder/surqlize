@@ -71,10 +71,7 @@ function applyOp<T>(
 	if (op.kind === "delete") {
 		map.delete(key);
 	} else if (op.kind === "create") {
-		if (insert === false) return;
-		const data = { ...op.data, id };
-		if (typeof insert === "function" && !insert(data as T)) return;
-		map.set(key, materializer ? materializer.create(data, op) : (data as T));
+		applyCreate(map, key, op, id, insert, materializer);
 	} else {
 		const existing = map.get(key);
 		if (existing === undefined) return;
@@ -84,6 +81,21 @@ function applyOp<T>(
 		if (stays(changed)) map.set(key, changed);
 		else map.delete(key);
 	}
+}
+
+/** Add the row of a waiting create, if `insert` allows it. */
+function applyCreate<T>(
+	map: Map<string | symbol, T>,
+	key: string,
+	op: OutboxOp,
+	id: RecordId,
+	insert: boolean | ((row: T) => boolean),
+	materializer: OverlayMaterializer<T> | undefined,
+): void {
+	if (insert === false) return;
+	const data = { ...op.data, id };
+	if (typeof insert === "function" && !insert(data as T)) return;
+	map.set(key, materializer ? materializer.create(data, op) : (data as T));
 }
 
 /** A copy of `row` with `data` merged over it, keeping what kind of object it is. */
