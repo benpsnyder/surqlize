@@ -75,11 +75,14 @@ describe("surqlize/effect", () => {
 		);
 	});
 
+	// The record written in a batch or a transaction is read back from its
+	// table: SurrealDB 3.0.5 answers `SELECT * FROM user:grace` without the
+	// row's `id` when the record was written earlier in the same transaction.
 	test("a batch is one request whose answers are each decoded", async () => {
 		const [first, second] = await run(
 			db.batch(
 				db.create("user", "grace").content({ name: "Grace", age: 85 }),
-				db.select("user", "grace"),
+				db.select("user").where(($) => $.name.eq("Grace")),
 			),
 		);
 		expect(first[0]?.name).toBe("Grace");
@@ -95,7 +98,10 @@ describe("surqlize/effect", () => {
 						db.create("user", "linus").content({ name: "Linus", age: 20 }),
 						tx,
 					);
-					return yield* db.execute(db.select("user", "linus"), tx);
+					return yield* db.execute(
+						db.select("user").where(($) => $.name.eq("Linus")),
+						tx,
+					);
 				}),
 			),
 		);
