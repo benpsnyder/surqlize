@@ -1,8 +1,17 @@
 import {
-	isRetryableConflict,
+	isTransactionConflict,
 	RecordId,
 	type RecordIdValue,
-	ServerError,
+	SurrealAlreadyExistsError,
+	SurrealConfigurationError,
+	SurrealNotAllowedError,
+	SurrealNotFoundError,
+	SurrealQueryError,
+	SurrealSerializationError,
+	SurrealServerConnectionError,
+	SurrealServerInternalError,
+	SurrealThrownError,
+	SurrealValidationError,
 	toSurqlString,
 } from "surrealdb";
 import { OrmError } from "../error";
@@ -28,8 +37,9 @@ import {
 export type StoreOptions = {
 	/**
 	 * Where connection events come from. Defaults to the connection of the ORM
-	 * when it is a `Surreal` instance. Without one, the store cannot tell when
-	 * the connection dropped and so does not refresh after a reconnect.
+	 * when it is a `SurrealClient`, whose `statusChanges()` it follows. Without
+	 * one, the store cannot tell when the connection dropped and so does not
+	 * refresh after a reconnect.
 	 */
 	connection?: ConnectionEvents;
 	/** How long a query keeps running after its last subscriber leaves. Default 100. */
@@ -75,7 +85,7 @@ export type Write<Tb extends string, Row> = {
 	committed: Promise<Row | undefined>;
 };
 
-/** The part of a `Surreal` instance the store listens to. */
+/** What the store listens to: a `SurrealClient`'s changes of status, as events. */
 export type ConnectionEvents = {
 	subscribe(
 		event: "connected" | "reconnecting" | "disconnected",
@@ -97,6 +107,64 @@ type ClientFilter = {
 
 const isConnectionEvents = (value: unknown): value is ConnectionEvents =>
 	typeof (value as ConnectionEvents | undefined)?.subscribe === "function";
+
+/** The part of a `SurrealClient` that says how its connection is. */
+type StatusSource = {
+	statusChanges(options?: {
+		signal?: AbortSignal;
+	}): AsyncIterable<"connecting" | "connected" | "reconnecting" | "closed">;
+};
+
+const isStatusSource = (value: unknown): value is StatusSource =>
+	typeof (value as StatusSource | undefined)?.statusChanges === "function";
+
+/**
+ * The events of a client's connection, read from its `statusChanges()`. The
+ * first status it gives is the state now, which is not an event, so it is
+ * passed over; `closed` is a disconnection.
+ */
+function statusEvents(source: StatusSource): ConnectionEvents {
+	return {
+		subscribe(event, listener) {
+			const stop = new AbortController();
+			void (async () => {
+				let first = true;
+				try {
+					for await (const status of source.statusChanges({
+						signal: stop.signal,
+					})) {
+						if (first) {
+							first = false;
+							continue;
+						}
+						const happened = status === "closed" ? "disconnected" : status;
+						if (happened === event) listener();
+					}
+				} catch {
+					// The loop ends when the subscription is stopped or the client closes.
+				}
+			})();
+			return () => stop.abort();
+		},
+	};
+}
+
+/** The server's ten kinds of failure: the request reached it and it refused. */
+const SERVER_FAILURES = [
+	SurrealValidationError,
+	SurrealConfigurationError,
+	SurrealThrownError,
+	SurrealQueryError,
+	SurrealSerializationError,
+	SurrealNotAllowedError,
+	SurrealNotFoundError,
+	SurrealAlreadyExistsError,
+	SurrealServerConnectionError,
+	SurrealServerInternalError,
+];
+
+const isServerFailure = (error: unknown): boolean =>
+	SERVER_FAILURES.some((failure) => error instanceof failure);
 
 /** A stable key for a query: its text and what it binds. */
 function keyOf(text: string, bindings: unknown): string {
@@ -216,7 +284,11 @@ export class Store<O extends Orm> {
 		this.#idleMs = options.idleMs ?? 100;
 		this.#debounceMs = options.debounceMs ?? 20;
 		const candidate = options.connection ?? db.surreal;
-		this.#connection = isConnectionEvents(candidate) ? candidate : undefined;
+		this.#connection = isConnectionEvents(candidate)
+			? candidate
+			: isStatusSource(candidate)
+				? statusEvents(candidate)
+				: undefined;
 		this.#gate = options.gate;
 		this.#gateOpen = options.gate === undefined;
 		this.#outbox = new Outbox({
@@ -227,8 +299,8 @@ export class Store<O extends Orm> {
 			// again cannot count it twice, so it is not a refusal. Only a server that
 			// reports the conflict in a structured way (3.1.0 or later) is recognised.
 			isPermanent: (error) =>
-				!isRetryableConflict(error) &&
-				(error instanceof ServerError || error instanceof OrmError),
+				!isTransactionConflict(error) &&
+				(isServerFailure(error) || error instanceof OrmError),
 			isOnline: () =>
 				(this.#connection === undefined || this.#online) && this.#gateOpen,
 			onWrite: () => {
