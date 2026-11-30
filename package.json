@@ -46,6 +46,11 @@
 			"import": "./dist/vue/index.js",
 			"require": "./dist/vue/index.cjs"
 		},
+		"./effect": {
+			"types": "./dist/effect/index.d.ts",
+			"import": "./dist/effect/index.js",
+			"require": "./dist/effect/index.cjs"
+		},
 		"./migrate": {
 			"types": "./dist/migrate.d.ts",
 			"import": "./dist/migrate.js",
