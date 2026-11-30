@@ -111,6 +111,7 @@
 		"test:engine": "SURQLIZE_TARGET=engine bun test tests/integration/",
 		"test:readme": "bun test tests/readme/",
 		"type-check": "tsc --noEmit",
+		"type-check:ts7": "bun scripts/type-check-ts7.ts",
 		"bench": "bun benchmarks/bench.ts",
 		"qc": "biome check .",
 		"qa": "biome check . --write",

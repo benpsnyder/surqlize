@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { Effect } from "effect";
+import { orm, t, table } from "surqlize";
 import type { Capability } from "surrealdb";
 import type { SurrealClient } from "surrealdb/promise";
-import { orm, t, table } from "surqlize";
 
 /**
  * Awaiting a query and handing it to `Effect.promise` must type-check on
