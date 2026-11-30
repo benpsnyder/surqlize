@@ -8,7 +8,7 @@ Each alpha is one commit on `v1-effect`, squash-merged from a pull request in th
 
 ### 1. Install and upgrade
 
-- ⬜ Pin the SDK by its release ref, `surrealdb-3.0.0-alpha.2`. alpha.0 pins the pre-release ref, which holds the same package.
+- ✅ Pin the SDK by its release ref, `surrealdb-3.0.0-alpha.2`. alpha.0 pins the pre-release ref, which holds the same package.
 - ⬜ A package ref of surqlize for each alpha: the built package at a tag of its own, so a consumer installs it with no build step and no build allowance. `prepare` stays for building from source.
 - ⬜ `MIGRATING.md` from surqlize 0.1 on surrealdb 2.x to 1.0, from alpha.0's notes:
   - the connection: `SurrealClient.connect`, sessions, and which client a call needs;
