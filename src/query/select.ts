@@ -239,6 +239,14 @@ function fetchedSubjectSchema(
 /** A sort expression computed in the projection under `alias`. */
 type HoistedSort = { alias: string; sql: string };
 
+/** A field list with the hoisted sort keys selected after it and omitted again. */
+function withHoisted(fields: string, hoisted: readonly HoistedSort[]): string {
+	if (hoisted.length === 0) return fields;
+	const sorts = hoisted.map((h) => `${h.sql} AS ${h.alias}`).join(", ");
+	const aliases = hoisted.map((h) => h.alias).join(", ");
+	return `${fields}, ${sorts} OMIT ${aliases}`;
+}
+
 /** One ORDER BY term. `hoist` marks an expression rather than a field path. */
 type OrderSpec<C extends WorkableContext> = {
 	field: Workable<C> | string;
@@ -757,30 +765,59 @@ export class SelectQuery<
 	}
 
 	/**
+	 * Whether every sort key is computed in the projection under an alias: it is
+	 * when the query returns an object and is not grouped.
+	 *
+	 * Such a projection is a list of fields, and SurrealDB 3.0.x refuses to sort
+	 * one by a field it does not select ("Missing order idiom"), as 3.1 and 3.2
+	 * still do. It refuses to sort an object `VALUE { … }` at all. Each sort key
+	 * selected under its own alias, and dropped again with OMIT, sorts the rows by
+	 * the stored row's field on every version, as `VALUE { … }` does from 3.1 on.
+	 */
+	private hoistsEverySort(): boolean {
+		return this._entryFields !== undefined && this._groupBy === undefined;
+	}
+
+	/**
+	 * What one ORDER BY term sorts by: a field idiom, or the alias of a key
+	 * pushed onto `hoisted` for the projection to compute.
+	 */
+	private displaySortKey(
+		ctx: DisplayContext,
+		spec: OrderSpec<C>,
+		hoistAll: boolean,
+		hoisted: HoistedSort[],
+	): string {
+		const hoist = (sql: string) => {
+			const alias = `__order_${hoisted.length}`;
+			hoisted.push({ alias, sql });
+			return alias;
+		};
+		if (typeof spec.field === "string") {
+			const path = escapeIdiomPath(spec.field);
+			if (!hoistAll) return path;
+			const bare = ctx.bareRowsOf === this[__ctx].id;
+			return hoist(bare ? path : `$this.${path}`);
+		}
+		if (spec.hoist || hoistAll) return hoist(spec.field[__display](ctx));
+		// A field path is a bare idiom here: SurrealQL rejects `$this.field` in
+		// ORDER BY, so the row is named by its fields alone.
+		return spec.field[__display]({ ...ctx, bareRowsOf: this[__ctx].id });
+	}
+
+	/**
 	 * The ORDER BY clause. SurrealQL only sorts by field idioms, so an expression
 	 * term orders by an alias instead, and its SurrealQL is collected into
-	 * `hoisted` for the projection to compute under that alias.
+	 * `hoisted` for the projection to compute under that alias. A query that
+	 * returns an object sorts by an alias for every term
+	 * ({@link hoistsEverySort}).
 	 */
 	private displayOrderBy(ctx: DisplayContext, hoisted: HoistedSort[]): string {
 		if (!this._orderBy || this._orderBy.length === 0) return "";
 
+		const hoistAll = this.hoistsEverySort();
 		const orderParts = this._orderBy.map((spec) => {
-			let part: string;
-			if (typeof spec.field === "string") {
-				part = escapeIdiomPath(spec.field);
-			} else if (spec.hoist) {
-				const alias = `__order_${hoisted.length}`;
-				hoisted.push({ alias, sql: spec.field[__display](ctx) });
-				part = alias;
-			} else {
-				// A field path is a bare idiom here: SurrealQL rejects `$this.field`
-				// in ORDER BY, so the row is named by its fields alone.
-				part = spec.field[__display]({
-					...ctx,
-					bareRowsOf: this[__ctx].id,
-				});
-			}
-
+			let part = this.displaySortKey(ctx, spec, hoistAll, hoisted);
 			if (spec.collate) part += " COLLATE";
 			if (spec.numeric) part += " NUMERIC";
 			if (spec.direction) part += ` ${spec.direction}`;
@@ -792,16 +829,18 @@ export class SelectQuery<
 	}
 
 	/**
-	 * The projection after `SELECT`. An expression sort is computed beside `*`
-	 * under its alias and dropped again with OMIT, so it cannot be combined with a
-	 * return() projection (a VALUE projection has no OMIT to drop the alias from) or
-	 * with a grouped query (SurrealDB needs the sort key to be a selected field).
+	 * The projection after `SELECT`. A hoisted sort key is computed beside the
+	 * selected fields under its alias and dropped again with OMIT, so it cannot be
+	 * combined with a return() of a single value (a VALUE projection has no OMIT
+	 * to drop the alias from) or with a grouped query (SurrealDB needs the sort
+	 * key to be a selected field).
 	 *
 	 * A grouped or split query has to name its keys as selected fields, which an
 	 * object `VALUE { … }` cannot do, so its object projection is a field list
-	 * (`email AS writer, count(true) AS posts`). SurrealDB rejects a grouped query
-	 * with no projection, and one that does not select each of its keys, so both
-	 * are reported here as an {@link OrmError}.
+	 * (`email AS writer, count(true) AS posts`), as is that of a sorted query
+	 * ({@link hoistsEverySort}). SurrealDB rejects a grouped query with no
+	 * projection, and one that does not select each of its keys, so both are
+	 * reported here as an {@link OrmError}.
 	 */
 	private displayProjection(
 		ctx: DisplayContext,
@@ -812,7 +851,8 @@ export class SelectQuery<
 		this.assertHoistedSortAllowed(hoisted);
 		if (!this._entry) return this.displayUnprojected(hoisted, thing);
 		const fields = this._entryFields;
-		if (!bare) return /* surql */ `VALUE ${this._entry[__display](ctx)}`;
+		if (!bare && hoisted.length === 0)
+			return /* surql */ `VALUE ${this._entry[__display](ctx)}`;
 
 		const exprs = fields
 			? fields.map(([, field]) => field[__display](ctx))
@@ -830,12 +870,18 @@ export class SelectQuery<
 		}
 
 		if (!fields) return /* surql */ `VALUE ${exprs[0]}`;
-		return fields
-			.map(([alias], i) => `${exprs[i]} AS ${escapeIdent(alias)}`)
-			.join(", ");
+		return withHoisted(
+			fields
+				.map(([alias], i) => `${exprs[i]} AS ${escapeIdent(alias)}`)
+				.join(", "),
+			hoisted,
+		);
 	}
 
-	/** An expression sort is hoisted into a `*` projection, so it cannot be combined with a return() or a grouped query. */
+	/**
+	 * A hoisted sort key is selected beside the row's fields, so it cannot be
+	 * combined with a return() of a single value or with a grouped query.
+	 */
 	private assertHoistedSortAllowed(hoisted: HoistedSort[]): void {
 		if (hoisted.length === 0) return;
 		if (this._groupBy !== undefined) {
@@ -843,9 +889,9 @@ export class SelectQuery<
 				"orderBy() with an expression cannot be combined with groupBy() or groupAll(): the sort key must be a selected field. Sort by a field, or by a name the return() projection selects.",
 			);
 		}
-		if (this._entry) {
+		if (this._entry && !this._entryFields) {
 			throw new OrmError(
-				"orderBy() with an expression cannot be combined with return(): the sort key would be returned with each row. Sort by a field, or return the value and sort in your code.",
+				"orderBy() with an expression cannot be combined with a return() of a single value: the sort key would be returned with each row. Return an object, or sort in your code.",
 			);
 		}
 	}
@@ -867,10 +913,7 @@ export class SelectQuery<
 			);
 		}
 		const all = this.subject instanceof RecordId ? `*, ${thing} AS id` : "*";
-		if (hoisted.length === 0) return all;
-		const sorts = hoisted.map((h) => `${h.sql} AS ${h.alias}`).join(", ");
-		const aliases = hoisted.map((h) => h.alias).join(", ");
-		return `${all}, ${sorts} OMIT ${aliases}`;
+		return withHoisted(all, hoisted);
 	}
 
 	/** The SPLIT and GROUP clauses, which come after WHERE and before ORDER BY. */

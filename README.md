@@ -680,7 +680,9 @@ const objectSort = db.select("user")
 
 SurrealQL only sorts by a field path, so a callback that returns anything else (a function call, an operator, a standalone function) is sorted through an alias. The query selects `*` plus the expression as `__order_N` and drops it again with `OMIT`, so the rows come back with exactly the fields you expect. Field-path callbacks and field names render as plain `ORDER BY` terms, as before.
 
-An expression sort cannot be combined with `.return()`: a returned object would have to carry the sort key, so that combination throws an `OrmError` when the query is built. Compute the value in `.return()` and sort the results in your code, or sort by a field.
+A sorted query that returns an object sorts the same way: each sort key, a field or an expression, is selected under an alias beside the object's fields and dropped with `OMIT`, so the rows are sorted by the stored row and come back as the object alone. That holds on every supported server: SurrealDB 3.0.x refuses `ORDER BY` on a `SELECT VALUE { … }` projection, and 3.0 to 3.2 refuse to sort a field list by a field it does not select.
+
+A `.return()` of a single value (`.return((user) => user.email)`) is a `VALUE` projection, which has nowhere to put an alias: sorting it by an expression throws an `OrmError` when the query is built, and SurrealDB 3.0.x refuses to sort it at all. Return an object, or sort the results in your code.
 
 #### Grouping with GROUP BY
 

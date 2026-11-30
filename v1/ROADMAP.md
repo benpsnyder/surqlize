@@ -72,6 +72,7 @@ Done when no `async`, `await` or `new Promise` remains outside the Promise facad
 - ✅ Rolling back a changed field restores its stored definition with `OVERWRITE`, as for a computed field: SurrealDB 3.3.4 refuses a plain `DEFINE FIELD` on a field that exists.
 - ✅ Record access that verifies an external JWT ([surrealdb/surqlize#115](https://github.com/surrealdb/surqlize/pull/115)).
 - ✅ SurrealDB 3.0.x: a record selected by its id inside the batch or transaction that wrote it comes back without its `id`. Work around it in the renderer, or document it, so 3.0.x users are not surprised.
+- ✅ SurrealDB 3.0.x: a sorted query that returns an object is refused ("Missing order idiom"), and 3.0 to 3.2 refuse one sorted by a field it does not return. Each sort key is selected under an alias and omitted, so it sorts on every version, by an expression too.
 - ✅ TypeScript 7: the five README examples it rejects compile there too.
 
 Where an item builds on an open pull request upstream, its work is brought onto the 3.0 core and its author is credited in the commit.
