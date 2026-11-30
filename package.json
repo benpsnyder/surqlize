@@ -94,6 +94,7 @@
 	},
 	"scripts": {
 		"prepare": "tsup",
+		"package-ref": "bun scripts/package-ref.ts",
 		"all": "bun test && bun run type-check && biome check .",
 		"test": "bun test",
 		"test:unit": "bun test tests/unit/",
