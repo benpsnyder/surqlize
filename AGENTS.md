@@ -13,14 +13,13 @@ This repository is a public fork of [`surrealdb/surqlize`](https://github.com/su
 
 ## The SDK
 
-surqlize 1.0 depends on `surrealdb` 3.0, which is not on npm. `scripts/surrealdb-sdk.ts` builds it from one pinned commit of [`benpsnyder/surrealdb.js`](https://github.com/benpsnyder/surrealdb.js) and packs it into `vendor/surrealdb.tgz`, which `package.json` names. The commit in that script is the only place the SDK's version is pinned. Values come from `surrealdb`; the client comes from the Promise facade `surrealdb/promise`, or from the core where the facade has no form.
+surqlize 1.0 depends on `surrealdb` 3.0, which is not on npm. `package.json` names it by a package ref of [`benpsnyder/surrealdb.js`](https://github.com/benpsnyder/surrealdb.js): a tag whose commit holds only the built `surrealdb` package, which Bun and pnpm both install from git with no build step. To move the pin, change that one dependency to the next ref and run `bun install`.
 
 ## Commands
 
 | Command | What it does |
 | --- | --- |
-| `bun run sdk` | Build and pack the pinned SDK into `vendor/` (needs git and the network; a no-op once packed) |
-| `bun install` | Install dependencies, after `bun run sdk` |
+| `bun install` | Install dependencies; its `prepare` step builds `dist/`, as it does when a project installs surqlize from git |
 | `bun run type-check` | TypeScript check |
 | `bun run test:unit` | Unit tests, no server |
 | `bun run test:integration` | Integration tests against a SurrealDB server at `SURREAL_URL` (default `ws://localhost:8000`, user and password `root`) |
@@ -30,4 +29,4 @@ surqlize 1.0 depends on `surrealdb` 3.0, which is not on npm. `scripts/surrealdb
 
 - Conventional summary (`feat:`, `fix:`, `chore:`, `ci:`, `docs:`), one line, then a short body that says what changed and why.
 - No co-author trailer and no attribution to a tool.
-- Never commit build output, `node_modules`, `vendor/` or secrets.
+- Never commit build output, `node_modules` or secrets.

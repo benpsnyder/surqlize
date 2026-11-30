@@ -36,5 +36,3 @@ coverage/
 .DS_Store
 Thumbs.db
 
-# The 3.0 SDK, built and packed by `bun run sdk`
-vendor/
