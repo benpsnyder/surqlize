@@ -1,58 +1,58 @@
 /**
- * `surqlize/effect` against a server: queries, batches and transactions as
+ * `surqlize/effect` on the test target: queries, batches and transactions as
  * Effects, a live query as a Stream, and the failures each is typed with.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { Effect, Exit, Fiber, ManagedRuntime, Stream } from "effect";
-import {
-	Auth,
-	type Capability,
-	Database,
-	Namespace,
-	RecordId,
-	Surreal,
-} from "surrealdb";
+import { RecordId, type Surreal } from "surrealdb";
 import { t, table } from "../../src";
 import { makeStore, orm, storeChanges } from "../../src/effect";
 import {
 	connectSurreal,
-	rootCredentials,
-	surrealUrl,
-	useFreshDatabase,
+	useFreshDatabase as freshDatabase,
+	onEngine,
+	surrealLayer,
+	type TestCapability,
 } from "../helpers/db";
 
 const user = table("user", { name: t.string(), age: t.number() });
 const db = orm(user);
 
-/** A runtime of the client over WebSocket, on the test server. */
+/** A runtime of the test target's client, as the helpers choose it. */
 const makeRuntime = (namespace: string, database: string) =>
-	ManagedRuntime.make(
-		Surreal.layerWebSocket(surrealUrl(), {
-			namespace: Namespace(namespace),
-			database: Database(database),
-			auth: Auth.provider(Effect.succeed(rootCredentials())),
-		}),
-	);
+	ManagedRuntime.make(surrealLayer({ namespace, database }));
 
 let runtime: ReturnType<typeof makeRuntime>;
 let cleanup: () => Promise<void>;
 
-beforeAll(async () => {
+/** On a server, a fresh namespace and database, removed when the tests end. */
+async function freshServerDatabase() {
 	const admin = await connectSurreal();
-	const { namespace, database } = await useFreshDatabase(admin, "effect");
+	const { namespace, database } = await freshDatabase(admin, "effect");
+	const remove = async () => {
+		await admin.query(`REMOVE NAMESPACE ${namespace}`);
+		await admin.close();
+	};
+	return { namespace, database, remove };
+}
+
+beforeAll(async () => {
+	// The engine's layer is a database of its own, which no other client shares.
+	const { namespace, database, remove } = onEngine
+		? { namespace: "effect", database: "effect", remove: async () => {} }
+		: await freshServerDatabase();
 	runtime = makeRuntime(namespace, database);
 	cleanup = async () => {
 		await runtime.dispose();
-		await admin.query(`REMOVE NAMESPACE ${namespace}`);
-		await admin.close();
+		await remove();
 	};
 });
 
 afterAll(() => cleanup());
 
-const run = <A, E>(effect: Effect.Effect<A, E, Surreal | Capability.All>) =>
+const run = <A, E>(effect: Effect.Effect<A, E, Surreal | TestCapability>) =>
 	runtime.runPromise(effect);
-const exit = <A, E>(effect: Effect.Effect<A, E, Surreal | Capability.All>) =>
+const exit = <A, E>(effect: Effect.Effect<A, E, Surreal | TestCapability>) =>
 	runtime.runPromise(Effect.exit(effect));
 
 describe("surqlize/effect", () => {

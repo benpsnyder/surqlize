@@ -1,6 +1,7 @@
 import { NodeEngine } from "@surrealdb/node";
-import { Layer, Redacted } from "effect";
+import { Effect, Layer, Redacted } from "effect";
 import {
+	Auth,
 	type Capability,
 	Database,
 	isWebSocketUrl,
@@ -78,6 +79,38 @@ export function connectEngine(
 			}),
 		}).pipe(Layer.provideMerge(NodeEngine.layer({ storage: "memory" }))),
 	);
+}
+
+/**
+ * The capabilities both targets provide: the engine's, which are every one but
+ * `Capability.Endpoints`.
+ */
+export type TestCapability = Exclude<Capability.All, Capability.Endpoints>;
+
+/**
+ * The SDK's `Surreal` service of the test target, as a layer, on `namespace`
+ * and `database`. On a server it is a client over WebSocket that signs in as
+ * the root user; the namespace and database must already exist there. On the
+ * engine it is a client of a fresh embedded engine in memory, a database of
+ * its own.
+ */
+export function surrealLayer(options: {
+	namespace: string;
+	database: string;
+}): Layer.Layer<Surreal | TestCapability, unknown> {
+	const selection = {
+		namespace: Namespace(options.namespace),
+		database: Database(options.database),
+	};
+	if (onEngine) {
+		return Surreal.layer(selection).pipe(
+			Layer.provideMerge(NodeEngine.layer({ storage: "memory" })),
+		);
+	}
+	return Surreal.layerWebSocket(surrealUrl(), {
+		...selection,
+		auth: Auth.provider(Effect.succeed(rootCredentials())),
+	});
 }
 
 /**
