@@ -476,12 +476,16 @@ export const widget = table("widget", { name: t.string() });
 		}
 		const surreal = await SurrealClient.connect(url, {
 			auth: rootCredentials,
-			namespace: Namespace(envNamespace),
-			database: Database(database),
 			// Never reconnect: a second server that went away is a failure here
 			reconnect: Schedule.recurs(0),
 		});
 		try {
+			// `use` creates a namespace and database the migration never reached, which a
+			// namespace and database given to `connect` must already be.
+			await surreal.use({
+				namespace: Namespace(envNamespace),
+				database: Database(database),
+			});
 			const [info] = await surreal.query("INFO FOR DB;", { decoder: DbInfo });
 			return "widget" in info.tables;
 		} finally {
