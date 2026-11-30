@@ -5,7 +5,7 @@
  */
 import { describe, expect, test } from "bun:test";
 import { Layer } from "effect";
-import { type Capability, Surreal } from "surrealdb";
+import { type Capability, Surreal, type Transport } from "surrealdb";
 import { type PromiseSessionHandle, SurrealClient } from "surrealdb/promise";
 import * as TestTransport from "surrealdb/testing";
 import { orm, t, table } from "../../../src";
@@ -25,6 +25,9 @@ type WebSocketClient = SurrealClient<Capability.All>;
 /** The client an HTTP address gives: no live queries, sessions or transactions. */
 type HttpClient = SurrealClient<Capability.Endpoints | Capability.Transfer>;
 
+/** The client a layer on an embedded engine gives: every capability but HTTP endpoints. */
+type EngineClient = SurrealClient<Transport.EngineCapabilities>;
+
 /** A session of a WebSocket client, as `newSession()` and `fork()` give it. */
 type Session = PromiseSessionHandle<Capability.All>;
 
@@ -41,9 +44,12 @@ function orms(
 	extra: ExtraClient,
 	session: Session,
 	http: HttpClient,
+	engine: EngineClient,
 ) {
 	orm(ws, user);
 	orm(ws, { user });
+	orm(engine, user);
+	orm(engine, { user });
 	orm(extra, user);
 	orm(extra, { user });
 	orm(session, user);
@@ -62,8 +68,9 @@ async function migrators(
 	session: Session,
 	http: HttpClient,
 	either: WebSocketClient | HttpClient,
+	engine: EngineClient,
 ) {
-	for (const surreal of [ws, extra, session, http, either]) {
+	for (const surreal of [ws, extra, session, http, either, engine]) {
 		await plan(surreal, [user]);
 		await migrate(surreal, [user]);
 		await rollback(surreal);
