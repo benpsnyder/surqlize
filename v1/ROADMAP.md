@@ -63,7 +63,8 @@ Done when no `async`, `await` or `new Promise` remains outside the Promise facad
 
 ## 1.0.0-alpha.3: composing with surrealkit, and the ORM's open work
 
-- ⬜ Composition with surrealkit: its generated schema and statements as layers the Effect core composes with. Decide and record the one source of truth for the schema (surrealkit's generated schema becoming surqlize's tables, or surqlize reading surrealkit's descriptors), then run surrealkit's statements and surqlize's queries in one transaction. It needs `effect-surrealkit` on the surrealdb 3.0 SDK, which comes first, in surrealkit's own alpha.
+- ✅ Composition with surrealkit: `surqlize/surrealkit` builds surqlize's tables from the module effect-surrealkit generates, so the schema lives once, in SurrealKit's `.surql` ([v1/COMPOSITION.md](COMPOSITION.md)). `layer()` puts effect-surrealkit's client on the SDK's layer, and inside `db.transaction()` its statements and surqlize's queries commit or are cancelled together, on both APIs. It runs on effect-surrealkit 1.0.0-rc.3, surrealkit's release on the surrealdb 3.0 SDK.
+- ⬜ A generated module's own create input passes to `.content()` as it is: today it does not type-check there.
 - 🟡 `.withFetch()`: a relation's records fetched with the query that reaches them, typed by what is fetched ([surrealdb/surqlize#107](https://github.com/surrealdb/surqlize/issues/107)).
 - ✅ Model helpers: a table bound to a class, with the class's queries and methods ([surrealdb/surqlize#106](https://github.com/surrealdb/surqlize/pull/106)).
 - ✅ Computed fields in schema statements and migrations, those written as raw SurrealQL included ([surrealdb/surqlize#108](https://github.com/surrealdb/surqlize/issues/108), [#117](https://github.com/surrealdb/surqlize/pull/117)).

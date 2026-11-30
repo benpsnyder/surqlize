@@ -1295,6 +1295,48 @@ const viaOrm = await db.execute(adults); // typed as `await` of the query is
 
 The query's values are bound when it is built, so its statement takes no arguments. `decode` parses the answer as `await` does, and fails with a `QueryDecodeError` whose `cause` is what the parse threw. `classify` keeps a server failure as `await` reports it, but for the one a duplicated `surrealdb` install causes, which becomes a `DuplicateSurrealError`. As with `.prepare()`, `.signal()`, `.requestTimeout()` and `.retry()` are not carried over.
 
+## With surrealkit
+
+[SurrealKit](https://github.com/surrealdb/surrealkit) keeps a project's schema in `.surql` files, and effect-surrealkit emits a module of table descriptors from what the database holds once they are applied. `surqlize/surrealkit` builds surqlize tables from that module, so no field is written twice, and runs effect-surrealkit's statements and surqlize's queries in one transaction. It needs `effect-surrealkit` 1.0.0-rc.3 or later, an optional peer. Why the schema lives on SurrealKit's side: [v1/COMPOSITION.md](v1/COMPOSITION.md).
+
+```typescript illustrative
+import { orm } from "surqlize";
+import { fromStore, fromTable } from "surqlize/surrealkit";
+import { PersonTable, store } from "./generated/index.js";
+
+// every table of the module, by name
+const db = orm(surreal, fromStore(store));
+
+// one table, with the relations a select fetches
+const person = fromTable(PersonTable).withFetch("manager");
+```
+
+A generated field keeps its Effect Schema: a string its checks, a literal union its members, a record id its table and brand. A field with a `DEFAULT` may be left out of `.content()`, and one set by `VALUE` or `COMPUTED` is read-only. Tables from a module are queried with surqlize, never migrated by it: SurrealKit applies the schema, so do not pass them to `migrate()`, `defineSchema()` or `generateSchema()`.
+
+On the Effect API, `layer(surreal)` adds effect-surrealkit's `SurrealClient` to the SDK's layer, so both libraries run on one connection and session. Inside `db.transaction(body)`, the handle the body is given runs both: a surqlize query with `db.execute(query, tx)`, an effect-surrealkit statement with `tx.execute(statement, input)`. They commit together, or are cancelled together when either fails:
+
+```typescript illustrative
+import { Effect } from "effect";
+import { Surreal } from "surrealdb";
+import { orm } from "surqlize/effect";
+import { fromStore, layer } from "surqlize/surrealkit";
+import { createMember, store } from "./generated/index.js";
+
+const db = orm(fromStore(store));
+const live = layer(Surreal.layerWebSocket(url, { namespace, database, auth }));
+
+const enrol = db.transaction((tx) =>
+  Effect.gen(function* () {
+    yield* db.execute(db.create("member", "hopper").content(hopper), tx);
+    return yield* tx.execute(createMember, { member: lovelace });
+  }),
+);
+
+await Effect.runPromise(enrol.pipe(Effect.provide(live)));
+```
+
+On the Promise API the transaction's SDK handle does the same: `await tx.surreal.execute(createMember, [{ member: lovelace }])` beside `await tx.create(...)`.
+
 ## Batch
 
 Execute multiple queries as a single atomic operation in one round-trip. No intermediate results are available — all queries succeed or all fail together.
