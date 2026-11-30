@@ -91,7 +91,7 @@ describe("model helpers on the Promise API", () => {
 	test("a record read in a transaction moves to the ORM when it commits", async () => {
 		const db = orm(getTestDb().surreal, team, members);
 		const kept = await db.transaction(async (tx) => {
-			const Members = (tx as unknown as typeof db).model("member");
+			const Members = tx.model("member");
 			const [ada] = await Members.byEmail("ada@example.com");
 			expect(ada?.$orm as unknown).toBe(tx);
 			return ada!;
@@ -101,9 +101,7 @@ describe("model helpers on the Promise API", () => {
 		expect(again?.name).toBe("Ada");
 
 		const tx = await db.transaction();
-		const [inside] = await (tx as unknown as typeof db)
-			.model("member")
-			.byEmail("ada@example.com");
+		const [inside] = await tx.model("member").byEmail("ada@example.com");
 		await tx.cancel();
 		expect(() => inside?.$orm).toThrow("completed or cancelled transaction");
 	});

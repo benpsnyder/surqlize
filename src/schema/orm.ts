@@ -238,7 +238,32 @@ export type ModelRegistry<
 	validated(enabled?: boolean): OrmWithModels<T, C>;
 	/** {@link Orm.withSignal}, keeping `model()`. */
 	withSignal(signal: AbortSignal | undefined): OrmWithModels<T, C>;
+	/** {@link Orm.transaction}, whose transaction has `model()` typed. */
+	transaction<R>(
+		cb: (tx: TransactionWithModels<T, C>) => Promise<R>,
+	): Promise<R>;
+	/** {@link Orm.transaction}, whose transaction has `model()` typed. */
+	transaction(): Promise<TransactionWithModels<T, C>>;
 };
+
+/**
+ * A transaction of an ORM {@link orm} returned: `tx.model(tb)` typed, as
+ * `db.model(tb)` is, its queries on the transaction.
+ */
+export type TransactionWithModels<
+	T extends AnyTable[],
+	C extends SurrealHandle = SurrealHandle,
+> = {
+	model<Tb extends ModelTableNames<MappedTables<T>>>(
+		tb: Tb,
+	): BoundModelConstructor<
+		AttachedModelOf<MappedTables<T>[Tb]> & AnyModelConstructor,
+		MappedTables<T>[Tb],
+		Orm<T, C>
+	>;
+	withSignal(signal: AbortSignal | undefined): TransactionWithModels<T, C>;
+	validated(enabled?: boolean): TransactionWithModels<T, C>;
+} & Transaction<T>;
 
 /**
  * What {@link orm} returns: the ORM, with `db.model(tb)` typed. The registry

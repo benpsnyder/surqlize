@@ -76,10 +76,11 @@ type Expect<T extends true> = T;
  * An ORM over a stand-in connection: each query is recorded with its bindings,
  * and answers Ada's row (a DELETE, nothing).
  */
-function createDb(commitFails = false) {
+function createDb(commitFails = false, cancelFails = false) {
 	const calls: { query: string; variables: Record<string, unknown> }[] = [];
 	const transactionCalls = { commit: 0, cancel: 0 };
 	const commitError = new Error("commit failed");
+	const cancelError = new Error("cancel failed");
 	const rawUser = {
 		id: new RecordId("user", "ada"),
 		name: "Ada",
@@ -105,7 +106,7 @@ function createDb(commitFails = false) {
 				result = await body({ query });
 			} catch (error) {
 				transactionCalls.cancel += 1;
-				throw error;
+				throw cancelFails ? cancelError : error;
 			}
 			transactionCalls.commit += 1;
 			if (commitFails) throw commitError;
@@ -117,12 +118,8 @@ function createDb(commitFails = false) {
 		attachedUser,
 		attachedProfile,
 	);
-	return { db, calls, rawUser, transactionCalls, commitError };
+	return { db, calls, rawUser, transactionCalls, commitError, cancelError };
 }
-
-/** `tx.model(tb)`, typed as the ORM's: a transaction's `model()` is not typed. */
-type ModelDb = ReturnType<typeof createDb>["db"];
-const modelOf = (tx: object, _db: ModelDb) => (tx as ModelDb).model("user");
 
 describe("ORM-bound model API", () => {
 	test("attaches immutably while preserving schema modifiers and old class links", () => {
@@ -311,7 +308,8 @@ describe("ORM-bound model API", () => {
 
 		const tx = await db.transaction();
 		const alias = tx.withSignal(new AbortController().signal).validated();
-		const [committedRecord] = modelOf(alias, db)
+		const [committedRecord] = alias
+			.model("user")
 			.select()
 			.parseResult([rawUser]);
 		expect(committedRecord!.$orm as unknown).toBe(alias);
@@ -320,7 +318,9 @@ describe("ORM-bound model API", () => {
 		expect(await committedRecord!.select()).toBeDefined();
 
 		const rollback = await db.transaction();
-		const [cancelledRecord] = modelOf(rollback.validated(), db)
+		const [cancelledRecord] = rollback
+			.validated()
+			.model("user")
 			.select()
 			.parseResult([rawUser]);
 		await rollback.withSignal(undefined).cancel();
@@ -333,17 +333,30 @@ describe("ORM-bound model API", () => {
 	test("invalidates models after a failed commit", async () => {
 		const { db, rawUser, transactionCalls, commitError } = createDb(true);
 		const tx = await db.transaction();
-		const [record] = modelOf(tx, db).select().parseResult([rawUser]);
+		const [record] = tx.model("user").select().parseResult([rawUser]);
 
 		await expect(tx.commit()).rejects.toBe(commitError);
 		expect(transactionCalls).toEqual({ commit: 1, cancel: 0 });
 		expect(() => record!.$orm).toThrow("completed or cancelled transaction");
 	});
 
+	test("invalidates escaped models even when manual cancellation fails", async () => {
+		const { db, rawUser, cancelError, transactionCalls } = createDb(
+			false,
+			true,
+		);
+		const tx = await db.transaction();
+		const [record] = tx.model("user").select().parseResult([rawUser]);
+
+		await expect(tx.cancel()).rejects.toBe(cancelError);
+		expect(transactionCalls.cancel).toBe(1);
+		expect(() => record!.$orm).toThrow("completed or cancelled transaction");
+	});
+
 	test("a callback transaction moves its models to the ORM, or invalidates them", async () => {
 		const committed = createDb();
 		const kept = await committed.db.transaction(async (tx) => {
-			const [record] = await modelOf(tx, committed.db).select();
+			const [record] = await tx.model("user").select();
 			expect(record!.$orm as unknown).toBe(tx);
 			return record!;
 		});
@@ -354,7 +367,7 @@ describe("ORM-bound model API", () => {
 		let escaped: User | undefined;
 		await expect(
 			failed.db.transaction(async (tx) => {
-				[escaped] = await modelOf(tx, failed.db).select();
+				[escaped] = await tx.model("user").select();
 				throw callbackError;
 			}),
 		).rejects.toBe(callbackError);
@@ -402,6 +415,10 @@ function checkModelTypes() {
 		.fetch("profile").type[0]?.profile;
 	void fetchedProfile;
 
+	const callbackResult: Promise<User | undefined> = typingDb.transaction(
+		async (tx) => tx.model("user").findByEmail("ada@example.com"),
+	);
+	void callbackResult;
 	const instanceResult: Promise<User | undefined> = typingModel
 		.hydrate({
 			id: new RecordId("user", "typed"),
