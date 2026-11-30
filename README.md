@@ -2803,6 +2803,7 @@ bun run examples/demo.ts
 bun run test:unit          # Unit tests
 bun run test:readme        # Type-check the TypeScript examples in this README
 bun run test:integration   # Integration tests (requires SurrealDB)
+bun run test:engine        # Integration tests on the embedded engine, no server
 bun run type-check         # TypeScript type checking
 bun run bench              # Query construction benchmarks
 
@@ -2816,6 +2817,13 @@ bun run qau  # Auto-fix with unsafe changes
 A block marked `typescript illustrative` is a fragment and is not compiled. A block
 marked `typescript known-bug` must fail to compile: once it compiles, the test fails
 so that the marker is removed.
+
+`test:integration` runs against the server at `SURREAL_URL` (default
+`ws://localhost:8000`, signed in as `root`/`root`). `test:engine` runs the same
+suite with `SURQLIZE_TARGET=engine`: each test's client is a fresh embedded
+engine in memory. A test that needs what an engine lacks (an address to drop
+the connection at, a second connection to the same database, a network sign-in,
+or a server for the CLI) is skipped there, and its name says why.
 
 ## Contributing
 

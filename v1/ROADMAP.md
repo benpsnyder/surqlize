@@ -25,7 +25,7 @@ Done when a fresh Bun project and a fresh pnpm workspace each install alpha.1 an
 ### 2. The embedded engine
 
 - ✅ `orm()` over a client built on `@surrealdb/node`, with memory and file storage, shown in the README.
-- ⬜ The integration suite runs on the embedded engine as a target beside WebSocket, in CI, with no server.
+- ✅ The integration suite runs on the embedded engine as a target beside WebSocket, in CI, with no server.
 
 ### 3. Effect-native surqlize: `surqlize/effect`
 
