@@ -16,39 +16,73 @@ import type {
 	CallOptions,
 	PromiseQueryable,
 	PromiseSession,
+	PromiseSessionHandle,
 	SurrealClient,
 } from "surrealdb/promise";
 import { DuplicateSurrealError, OrmError } from "../error";
 
 /**
- * The SDK handle an {@link Orm} sends its queries through: a client from
+ * The SDK handle Surqlize sends its queries through: a client from
  * `SurrealClient.connect`, or a session that its `newSession()` or a session's
  * `fork()` gives. Both come from `surrealdb/promise`.
  *
- * Surqlize runs interactive transactions, live queries and sessions, so the
- * handle must carry every capability: a client over WebSocket has them all.
+ * `S` is what the client's layer provided: the capabilities of its transport,
+ * and any other service. A client over WebSocket has every capability; one
+ * over HTTP has neither live queries, sessions nor interactive transactions.
  */
-export type SurrealConnection =
-	| SurrealClient<Capability.All>
-	| PromiseSession<Capability.All>;
+export type SurrealConnection<S = Capability.All> =
+	| SurrealClient<S>
+	| PromiseSession<S>;
+
+/**
+ * In place of a connection that lacks capabilities an entry needs. Nothing
+ * fits it, so the call does not compile, and the message names what is
+ * missing.
+ */
+export interface MissingCapability<C> {
+	readonly "~surqlize/missing capability": C;
+}
+
+/** Nothing when `S` holds every capability of `C`, and what is missing otherwise. */
+export type Needs<S, C> = [C] extends [S]
+	? unknown
+	: MissingCapability<Exclude<C, S>>;
+
+/**
+ * What an {@link Orm} needs of its connection: live queries, and interactive
+ * transactions for `transaction()`. A client over WebSocket has them, and so
+ * does a session of one; a client over HTTP does not.
+ */
+export type OrmCapability = Capability.Live | Capability.Transactions;
+
+/**
+ * A connection whatever its layer provided, as Surqlize keeps it once an entry
+ * has checked what it needs, and as the migrator takes it: it sends only
+ * `query`, which every connection has. The SDK's `S` is invariant, so a client
+ * whose layer provided more than the capabilities, such as one over a test
+ * transport, is not a `SurrealConnection` of fewer: `any` is the one argument
+ * that every `S` fits. A session's handle is named too, as the compiler relates
+ * it to a session of `any` only through its own type.
+ */
+export type AnyConnection =
+	// biome-ignore lint/suspicious/noExplicitAny: every client's `S` fits; each entry checks what it needs with `Needs`
+	SurrealConnection<any> | PromiseSessionHandle<any>;
 
 /**
  * The handle `withTransaction` gives its body: the queries of a session, run
  * inside the transaction. A {@link Transaction} sends its queries through it.
  */
-export type SurrealTransactionHandle = PromiseQueryable<Capability.All>;
+// biome-ignore lint/suspicious/noExplicitAny: the queries of any connection's transaction; see `AnyConnection`
+export type SurrealTransactionHandle = PromiseQueryable<any>;
 
 /** What an {@link Orm} sends through: a connection, or a transaction's handle. */
-export type SurrealHandle = SurrealConnection | SurrealTransactionHandle;
+export type SurrealHandle = AnyConnection | SurrealTransactionHandle;
 
 /**
  * The connection behind `handle`, for what only a session can do: batches,
  * transactions and live queries. A transaction's handle cannot do them.
  */
-export function sessionOf(
-	handle: SurrealHandle,
-	what: string,
-): SurrealConnection {
+export function sessionOf(handle: SurrealHandle, what: string): AnyConnection {
 	if ("withTransaction" in handle) return handle;
 	throw new OrmError(
 		`${what} cannot be used inside a transaction. Run it on the ORM instead.`,

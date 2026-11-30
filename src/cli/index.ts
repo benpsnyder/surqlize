@@ -218,21 +218,20 @@ function open(config: CliConfig): Promise<Client> {
 			...options,
 			reconnect: Schedule.recurs(0),
 		});
-	// An HTTP client has none of the capabilities a connection's type asks
-	// for, sessions and transactions among them. The migrator sends only
-	// `query`, which it has, so the CLI keeps taking an HTTP address.
-	if (isHttpUrl(url))
-		return SurrealClient.connect(url, options).then(
-			(client) => client as unknown as Client,
-		);
+	// An HTTP client has neither sessions, live queries nor interactive
+	// transactions. The migrator sends only `query`, which it has, so the CLI
+	// keeps taking an HTTP address.
+	if (isHttpUrl(url)) return SurrealClient.connect(url, options);
 
 	return Promise.reject(
 		new Error("the address must start with ws://, wss://, http:// or https://"),
 	);
 }
 
-/** A client the CLI opened: the type a WebSocket address gives. */
-type Client = SurrealClient<Capability.All>;
+/** A client the CLI opened: the type a WebSocket or an HTTP address gives. */
+type Client =
+	| SurrealClient<Capability.All>
+	| SurrealClient<Capability.Endpoints | Capability.Transfer>;
 
 /** The name of each definition, for reporting what a schema declares. */
 function names(definitions: Definition[]): string[] {

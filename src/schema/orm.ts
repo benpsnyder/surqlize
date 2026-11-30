@@ -15,8 +15,11 @@ import { InsertQuery } from "../query/insert";
 import { LiveQuery } from "../query/live";
 import { type RelateEndpoint, RelateQuery } from "../query/relate";
 import {
+	type AnyConnection,
 	addSignal,
 	callOptions,
+	type Needs,
+	type OrmCapability,
 	type RequestOptions,
 	type SurrealConnection,
 	type SurrealHandle,
@@ -814,14 +817,17 @@ function isSchemaMap(value: unknown): value is SchemaMap {
  * object — both produce an identical, fully typed ORM. Tables are always
  * addressed by their `tb` name in queries, regardless of how they are passed.
  *
- * @param surreal - An active SurrealDB session, or a request scope made with
- *   `withSignal()`.
+ * @param surreal - A client from `SurrealClient.connect` of `surrealdb/promise`,
+ *   or a session its `newSession()` or a session's `fork()` gives. Its layer
+ *   must provide live queries and interactive transactions, as a WebSocket
+ *   client's does; a client over HTTP does not compile.
  * @param tables - One or more {@link TableSchema} or {@link EdgeSchema} definitions.
  * @returns An {@link Orm} instance with query builders scoped to the provided schemas.
  *
  * @example Individual arguments
  * ```ts
- * const db = orm(new Surreal(), user, post, authored);
+ * const surreal = await SurrealClient.connect("ws://localhost:8000");
+ * const db = orm(surreal, user, post, authored);
  * const users = await db.select("user");
  * ```
  *
@@ -833,20 +839,28 @@ function isSchemaMap(value: unknown): value is SchemaMap {
  *
  * // src/db.ts
  * import * as schema from "../database/schema";
- * const db = orm(new Surreal(), schema);
+ * const db = orm(surreal, schema);
  * const users = await db.select("user");
  * ```
  */
-export function orm<T extends AnyTable[]>(
-	surreal: SurrealConnection,
+export function orm<C, T extends AnyTable[]>(
+	surreal: SurrealConnection<C> & Needs<C, OrmCapability>,
 	...tables: T
 ): Orm<T>;
-export function orm<S extends SchemaMap>(
-	surreal: SurrealConnection,
+export function orm<C, S extends SchemaMap>(
+	surreal: SurrealConnection<C> & Needs<C, OrmCapability>,
 	schema: S,
 ): Orm<SchemaMapTables<S>>;
+/**
+ * The form `Parameters<typeof orm>` reads, the last: its connection is the
+ * type a WebSocket client has. A call with schemas resolves to a form above.
+ */
 export function orm(
 	surreal: SurrealConnection,
+	...args: AnyTable[] | [SchemaMap]
+): Orm;
+export function orm(
+	surreal: AnyConnection,
 	...args: AnyTable[] | [SchemaMap]
 ): Orm {
 	const tables: AnyTable[] =
