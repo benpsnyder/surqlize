@@ -1,0 +1,1169 @@
+import {
+  isServerFailure
+} from "./chunk-KLQY6JQX.js";
+import {
+  OrmError,
+  isWorkable
+} from "./chunk-AIKD4MMW.js";
+
+// src/store/codec.ts
+import { Duration, RecordId, Uuid } from "surrealdb";
+var TAG = "$t";
+function encode(value) {
+  return JSON.stringify(toJson(value, "value"));
+}
+function decode(text2) {
+  return fromJson(JSON.parse(text2));
+}
+function toJson(value, path) {
+  if (value === void 0) return { [TAG]: "undefined" };
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? value : { [TAG]: "number", v: String(value) };
+  }
+  if (value === null || typeof value === "string" || typeof value === "boolean")
+    return value;
+  if (Array.isArray(value))
+    return value.map((v, i) => toJson(v, `${path}[${i}]`));
+  if (value instanceof Set)
+    return {
+      [TAG]: "set",
+      v: [...value].map((v, i) => toJson(v, `${path}[${i}]`))
+    };
+  if (typeof value === "object" && Object.getPrototypeOf(value) === Object.prototype) {
+    return plainToJson(value, path);
+  }
+  return valueToJson(value, path);
+}
+function valueToJson(value, path) {
+  if (typeof value === "bigint")
+    return { [TAG]: "bigint", v: value.toString() };
+  if (value instanceof Date) return { [TAG]: "date", v: value.toISOString() };
+  if (value instanceof RecordId) {
+    return {
+      [TAG]: "rid",
+      table: String(value.table),
+      id: toJson(value.id, path)
+    };
+  }
+  if (value instanceof Uuid) return { [TAG]: "uuid", v: value.toString() };
+  if (value instanceof Duration) return { [TAG]: "dur", v: value.toString() };
+  const name = value?.constructor?.name ?? typeof value;
+  throw new TypeError(`${path} (${name}) cannot be stored in the outbox`);
+}
+function plainToJson(value, path) {
+  const out = {};
+  for (const [k, v] of Object.entries(value))
+    out[k] = toJson(v, `${path}.${k}`);
+  return TAG in out ? { [TAG]: "obj", v: out } : out;
+}
+function fromJson(value) {
+  if (Array.isArray(value)) return value.map(fromJson);
+  if (typeof value !== "object" || value === null) return value;
+  const object = value;
+  switch (object[TAG]) {
+    case void 0:
+      break;
+    case "undefined":
+      return void 0;
+    case "number":
+      return Number(object.v);
+    case "bigint":
+      return BigInt(object.v);
+    case "date":
+      return new Date(object.v);
+    case "rid":
+      return new RecordId(object.table, fromJson(object.id));
+    case "uuid":
+      return new Uuid(object.v);
+    case "dur":
+      return new Duration(object.v);
+    case "set":
+      return new Set(object.v.map(fromJson));
+    case "obj":
+      return decodeObject(object.v);
+    default:
+      throw new TypeError(
+        `Unknown tag ${String(object[TAG])} in a stored value`
+      );
+  }
+  return decodeObject(object);
+}
+function decodeObject(object) {
+  const out = {};
+  for (const [k, v] of Object.entries(object)) out[k] = fromJson(v);
+  return out;
+}
+
+// src/store/outbox.ts
+function memoryStorage() {
+  const entries = /* @__PURE__ */ new Map();
+  return {
+    async load() {
+      return [...entries].map(([seq, payload]) => ({ seq, payload }));
+    },
+    async put(seq, payload) {
+      entries.set(seq, payload);
+    },
+    async remove(seq) {
+      entries.delete(seq);
+    }
+  };
+}
+function indexedDbStorage(name = "surqlize-outbox") {
+  const STORE = "ops";
+  let opened;
+  const open = () => {
+    opened ??= new Promise((resolve, reject) => {
+      const request = indexedDB.open(name, 1);
+      request.onupgradeneeded = () => request.result.createObjectStore(STORE);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    return opened;
+  };
+  const run = async (mode, work) => {
+    const db = await open();
+    return new Promise((resolve, reject) => {
+      const request = work(db.transaction(STORE, mode).objectStore(STORE));
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+  };
+  return {
+    async load() {
+      const db = await open();
+      return new Promise((resolve, reject) => {
+        const out = [];
+        const request = db.transaction(STORE, "readonly").objectStore(STORE).openCursor();
+        request.onsuccess = () => {
+          const cursor = request.result;
+          if (!cursor) return resolve(out);
+          out.push({ seq: Number(cursor.key), payload: String(cursor.value) });
+          cursor.continue();
+        };
+        request.onerror = () => reject(request.error);
+      });
+    },
+    async put(seq, payload) {
+      await run("readwrite", (s) => s.put(payload, seq));
+    },
+    async remove(seq) {
+      await run("readwrite", (s) => s.delete(seq));
+    }
+  };
+}
+var Outbox = class {
+  constructor(deps) {
+    this.deps = deps;
+    this.ready = this.#load();
+  }
+  #entries = [];
+  #counter = 0;
+  #snapshot = Object.freeze([]);
+  #listeners = /* @__PURE__ */ new Set();
+  #flushing = false;
+  #disposed = false;
+  #loaded = false;
+  #timer;
+  #attempt = 0;
+  /** Resolves once the writes of an earlier session have been loaded. */
+  ready;
+  /** The writes waiting to be sent, oldest first. The same array until it changes. */
+  getSnapshot = () => this.#snapshot;
+  /** Subscribe to changes of the waiting writes. */
+  subscribe = (listener) => {
+    this.#listeners.add(listener);
+    return () => {
+      this.#listeners.delete(listener);
+    };
+  };
+  /** The pending writes to one table, in the order they were made. */
+  forTable(table) {
+    return this.#entries.filter((e) => e.op.table === table).map((e) => e.op);
+  }
+  /**
+   * Queue a write. Resolves with the stored record once the database accepted
+   * it, and rejects if it refused it, or if the write cannot be stored.
+   */
+  enqueue(op) {
+    if (!this.#loaded) return this.ready.then(() => this.enqueue(op));
+    return new Promise((resolve, reject) => {
+      const waiter = { resolve, reject };
+      const target = this.#mergeTarget(op);
+      const previous = target?.op;
+      const next = target ? { ...target.op, data: { ...target.op.data, ...op.data } } : { ...op };
+      const payload = encode(next);
+      let entry;
+      if (target) {
+        target.op = next;
+        target.waiters.push(waiter);
+        entry = target;
+      } else {
+        entry = {
+          seq: ++this.#counter,
+          op: next,
+          inFlight: false,
+          waiters: [waiter]
+        };
+        this.#entries.push(entry);
+      }
+      this.#changed();
+      this.deps.storage.put(entry.seq, payload).then(
+        () => {
+          this.deps.onWrite?.();
+          void this.flush();
+        },
+        (error) => {
+          if (previous) {
+            entry.op = previous;
+            entry.waiters = entry.waiters.filter((w) => w !== waiter);
+          } else {
+            this.#entries = this.#entries.filter((e) => e !== entry);
+          }
+          this.#changed();
+          reject(error);
+        }
+      );
+    });
+  }
+  /**
+   * The unsent write an update can be folded into: the latest write to the same
+   * record, if it has not been sent and is not a delete. Writes to other
+   * records in between do not matter, as each record is written in order.
+   */
+  #mergeTarget(op) {
+    if (op.kind !== "update") return void 0;
+    for (let i = this.#entries.length - 1; i >= 0; i--) {
+      const entry = this.#entries[i];
+      if (entry.op.table !== op.table || !sameId(entry.op.id, op.id)) continue;
+      return entry.inFlight || entry.op.kind === "delete" ? void 0 : entry;
+    }
+    return void 0;
+  }
+  async #load() {
+    const stored = await this.deps.storage.load();
+    const sorted = [...stored].sort((a, b) => a.seq - b.seq);
+    this.#counter = sorted.at(-1)?.seq ?? 0;
+    this.#entries = sorted.map(({ seq, payload }) => ({
+      seq,
+      op: decode(payload),
+      inFlight: false,
+      waiters: []
+    }));
+    this.#loaded = true;
+    this.#changed();
+    void this.flush();
+  }
+  #changed() {
+    this.#snapshot = Object.freeze(this.#entries.map((e) => e.op));
+    for (const listener of [...this.#listeners]) listener();
+  }
+  /**
+   * Send the waiting writes, oldest first, until one cannot be sent for want of
+   * a connection. Safe to call at any time; only one run happens at once. Does
+   * nothing once the outbox is disposed.
+   */
+  async flush() {
+    if (this.#flushing || this.#disposed) return;
+    this.#flushing = true;
+    clearTimeout(this.#timer);
+    this.#timer = void 0;
+    try {
+      while (!this.#disposed && this.#entries.length > 0 && this.deps.isOnline()) {
+        if (!await this.#sendFirst()) return;
+      }
+    } finally {
+      this.#flushing = false;
+    }
+  }
+  /** Send the oldest write. Returns whether to carry on with the next. */
+  async #sendFirst() {
+    const entry = this.#entries[0];
+    entry.inFlight = true;
+    try {
+      const row = await this.deps.send(entry.op);
+      this.deps.acknowledge(entry.op, row);
+      await this.#finish(entry, (w) => w.resolve(row));
+      this.#attempt = 0;
+      return true;
+    } catch (error) {
+      entry.inFlight = false;
+      if (this.deps.isPermanent(error)) {
+        await this.#finish(entry, (w) => w.reject(error));
+        return true;
+      }
+      this.#scheduleRetry();
+      return false;
+    }
+  }
+  async #finish(entry, settle) {
+    this.#entries = this.#entries.filter((e) => e !== entry);
+    await this.deps.storage.remove(entry.seq).catch(() => {
+    });
+    this.#changed();
+    for (const waiter of entry.waiters) settle(waiter);
+  }
+  #scheduleRetry() {
+    if (this.#disposed) return;
+    const { minMs, maxMs } = this.deps.retry;
+    const wait = Math.min(maxMs, minMs * 2 ** this.#attempt++);
+    this.#timer = setTimeout(() => {
+      this.#timer = void 0;
+      void this.flush();
+    }, wait);
+  }
+  /**
+   * Stop sending, for good. A write that is on its way still ends as the
+   * database answers, but nothing is sent after it, and a failed one is not
+   * tried again. Writes stay in storage and are sent when a store starts again.
+   */
+  dispose() {
+    this.#disposed = true;
+    clearTimeout(this.#timer);
+    this.#timer = void 0;
+  }
+};
+var sameId = (a, b) => encode(a) === encode(b);
+
+// src/store/overlay.ts
+import { RecordId as RecordId2 } from "surrealdb";
+function applyOverlay(rows, ops, keyOf2, insert, stays = () => true) {
+  if (ops.length === 0) return rows;
+  const map = /* @__PURE__ */ new Map();
+  for (const row of rows) map.set(keyOf2(row) ?? /* @__PURE__ */ Symbol(), row);
+  for (const op of ops) applyOp(map, op, insert, stays);
+  return [...map.values()];
+}
+function applyOp(map, op, insert, stays) {
+  const id = new RecordId2(op.table, op.id);
+  const key = String(id);
+  if (op.kind === "delete") {
+    map.delete(key);
+  } else if (op.kind === "create") {
+    const row = { id, ...op.data };
+    if (typeof insert === "function" ? insert(row) : insert) map.set(key, row);
+  } else {
+    const existing = map.get(key);
+    if (existing === void 0) return;
+    const changed = patch(existing, op.data ?? {});
+    if (stays(changed)) map.set(key, changed);
+    else map.delete(key);
+  }
+}
+function patch(row, data) {
+  return Object.assign(
+    Object.create(Object.getPrototypeOf(row)),
+    row,
+    data
+  );
+}
+
+// src/store/query-store.ts
+var LOADING = Object.freeze({ status: "loading" });
+var QueryStore = class {
+  constructor(deps) {
+    this.deps = deps;
+    deps.registerStop?.(() => this.#stop());
+  }
+  #snapshot = LOADING;
+  #listeners = /* @__PURE__ */ new Set();
+  #rows = /* @__PURE__ */ new Map();
+  #running = false;
+  /** The live query could not be registered, so the store is not running. */
+  #failedToStart = false;
+  #stopLive;
+  #stopConnection;
+  #stopOverlay;
+  /** The last result of a `refetch` query, before pending writes are applied. */
+  #base = [];
+  #idle;
+  #debounce;
+  /** Notifications received while a load is in flight, applied once it ends. */
+  #buffer;
+  #loading = false;
+  #dirty = false;
+  #stale = false;
+  /** Distinguishes a load that was superseded by a restart. */
+  #epoch = 0;
+  /** The table this query reads. */
+  get table() {
+    return this.deps.table;
+  }
+  /** Subscribe to changes of the snapshot. Returns a function that unsubscribes. */
+  subscribe = (listener) => {
+    this.#listeners.add(listener);
+    clearTimeout(this.#idle);
+    this.#idle = void 0;
+    if (!this.#running) void this.#start();
+    return () => {
+      this.#listeners.delete(listener);
+      if (this.#listeners.size === 0) this.#scheduleStop();
+    };
+  };
+  /** The current snapshot. The same object is returned until something changes. */
+  getSnapshot = () => this.#snapshot;
+  /**
+   * Run the query again now and replace the result with what it returns. A
+   * query that failed to start has no live subscription yet, so it is started
+   * again instead.
+   */
+  refetch() {
+    if (this.#failedToStart) return this.#start();
+    return this.#load();
+  }
+  #publish(next) {
+    this.#snapshot = next;
+    for (const listener of [...this.#listeners]) listener();
+  }
+  /** Publish the result, with the pending writes applied on top of it. */
+  #publishView() {
+    const direct = this.deps.mode === "direct";
+    let data = direct ? [...this.#rows.values()] : [...this.#base];
+    if (this.deps.overlay) data = this.deps.overlay.apply(data, direct);
+    if (direct && this.deps.sort) data.sort(this.deps.sort);
+    this.#publish(
+      Object.freeze({
+        status: "success",
+        data: Object.freeze(data),
+        stale: this.#stale
+      })
+    );
+  }
+  /**
+   * The database accepted a write: record its result in the base, so that the
+   * view does not change when the write leaves the pending ones. The caller
+   * removes the write next, which publishes.
+   *
+   * The result is a whole table row. A `refetch` query that is not a plain
+   * filter may select or compute other columns, so a row it holds keeps its
+   * keys: the result updates the keys the row has and adds none.
+   */
+  acknowledge(change) {
+    if (change.row === void 0) {
+      this.#rows.delete(change.key);
+      this.#base = this.#base.filter((r) => this.deps.keyOf(r) !== change.key);
+      return;
+    }
+    const row = change.row;
+    if (this.deps.mode === "direct") {
+      this.#rows.set(change.key, row);
+      return;
+    }
+    const member = this.deps.membership?.(row);
+    const present = this.#base.some((r) => this.deps.keyOf(r) === change.key);
+    if (member === false) {
+      this.#base = this.#base.filter((r) => this.deps.keyOf(r) !== change.key);
+    } else if (present) {
+      this.#base = this.#base.map(
+        (r) => this.deps.keyOf(r) === change.key ? this.#accepted(r, row) : r
+      );
+    } else if (member === true && this.deps.insertable) {
+      this.#base = [...this.#base, row];
+    }
+  }
+  /** The row `held` becomes when the database accepts a write that returned `row`. */
+  #accepted(held, row) {
+    if (this.deps.membership) return row;
+    const kept = Object.assign(
+      Object.create(Object.getPrototypeOf(held)),
+      held
+    );
+    for (const key of Object.keys(row)) {
+      if (Object.hasOwn(held, key)) {
+        kept[key] = row[key];
+      }
+    }
+    return kept;
+  }
+  async #start() {
+    this.#running = true;
+    this.#failedToStart = false;
+    const epoch = ++this.#epoch;
+    this.#buffer = [];
+    try {
+      const stop = await this.deps.live((message) => this.#onMessage(message));
+      if (!this.#running || epoch !== this.#epoch) {
+        stop();
+        return;
+      }
+      this.#stopLive = stop;
+      this.#stopConnection = this.deps.onConnection?.(
+        (signal) => this.#onConnection(signal)
+      );
+      this.#stopOverlay = this.deps.overlay?.subscribe(() => {
+        if (this.#snapshot.status === "success") this.#publishView();
+      });
+      await this.#load();
+    } catch (error) {
+      if (epoch === this.#epoch) {
+        this.#running = false;
+        this.#failedToStart = true;
+        this.#buffer = void 0;
+        this.#publish(Object.freeze({ status: "error", error }));
+      }
+    }
+  }
+  async #load() {
+    if (this.#loading) {
+      this.#dirty = true;
+      return;
+    }
+    this.#loading = true;
+    const epoch = this.#epoch;
+    try {
+      do {
+        this.#dirty = false;
+        this.#buffer ??= [];
+        const rows = await this.deps.fetch();
+        if (epoch !== this.#epoch || !this.#running) return;
+        this.#accept(rows);
+      } while (this.#dirty && this.#running);
+    } catch (error) {
+      if (epoch === this.#epoch) this.#failLoad(error);
+    } finally {
+      this.#loading = false;
+    }
+  }
+  /** Make `rows` the result, with the notifications that arrived while it was read on top. */
+  #accept(rows) {
+    const buffered = this.#buffer ?? [];
+    this.#buffer = void 0;
+    this.#stale = false;
+    if (this.deps.mode === "refetch") {
+      this.#base = rows;
+      this.#publishView();
+      return;
+    }
+    this.#rows.clear();
+    for (const row of rows) this.#rows.set(this.deps.keyOf(row), row);
+    for (const message of buffered) this.#apply(message);
+    this.#publishView();
+  }
+  #failLoad(error) {
+    this.#buffer = void 0;
+    if (this.#snapshot.status === "success") this.#publishStale(true);
+    else this.#publish(Object.freeze({ status: "error", error }));
+  }
+  #publishStale(stale) {
+    this.#stale = stale;
+    if (this.#snapshot.status !== "success") return;
+    if (this.#snapshot.stale === stale) return;
+    this.#publish(Object.freeze({ ...this.#snapshot, stale }));
+  }
+  #onMessage(message) {
+    if (message.action === "KILLED") {
+      this.#publish(
+        Object.freeze({
+          status: "error",
+          error: new Error("The live subscription was killed by the server")
+        })
+      );
+      return;
+    }
+    if (this.deps.mode === "refetch") {
+      this.#scheduleRefetch();
+    } else if (this.#buffer) {
+      this.#buffer.push(message);
+    } else {
+      this.#apply(message);
+      this.#publishView();
+    }
+  }
+  #apply(message) {
+    if (message.action === "KILLED") return;
+    const key = this.deps.keyOfId(message.recordId);
+    if (message.action === "DELETE") this.#rows.delete(key);
+    else this.#rows.set(key, message.value);
+  }
+  #scheduleRefetch() {
+    if (this.#loading) {
+      this.#dirty = true;
+      return;
+    }
+    clearTimeout(this.#debounce);
+    this.#debounce = setTimeout(() => {
+      this.#debounce = void 0;
+      void this.#load();
+    }, this.deps.debounceMs);
+  }
+  #onConnection(signal) {
+    if (signal === "disconnected") {
+      this.#publishStale(true);
+    } else if (this.#stale) {
+      this.#buffer = [];
+      void this.#load();
+    }
+  }
+  #scheduleStop() {
+    clearTimeout(this.#idle);
+    this.#idle = setTimeout(() => this.#stop(), this.deps.idleMs);
+  }
+  #stop() {
+    clearTimeout(this.#idle);
+    this.#idle = void 0;
+    this.#running = false;
+    this.#failedToStart = false;
+    this.#epoch++;
+    clearTimeout(this.#debounce);
+    this.#debounce = void 0;
+    this.#stopLive?.();
+    this.#stopLive = void 0;
+    this.#stopConnection?.();
+    this.#stopConnection = void 0;
+    this.#stopOverlay?.();
+    this.#stopOverlay = void 0;
+    this.#base = [];
+    this.#rows.clear();
+    this.#buffer = void 0;
+    this.#loading = false;
+    this.#dirty = false;
+    this.#stale = false;
+    this.#snapshot = LOADING;
+    this.deps.onDispose?.();
+  }
+};
+
+// src/store/store.ts
+import {
+  isTransactionConflict,
+  RecordId as RecordId4,
+  toSurqlString
+} from "surrealdb";
+
+// src/store/match.ts
+import { RecordId as RecordId3 } from "surrealdb";
+var OPERATORS = /* @__PURE__ */ new Set([
+  "eq",
+  "ne",
+  "gt",
+  "gte",
+  "lt",
+  "lte",
+  "inside",
+  "notInside",
+  "contains",
+  "containsNot",
+  "containsAll",
+  "containsAny",
+  "containsNone",
+  "allInside",
+  "anyInside",
+  "noneInside",
+  "startsWith",
+  "endsWith"
+]);
+var COMBINATORS = /* @__PURE__ */ new Set(["and", "or", "not"]);
+var isPlain = (value) => {
+  if (typeof value !== "object" || value === null) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+};
+function sameSet(a, b) {
+  const rest = [...b];
+  return a.size === b.size && [...a].every((x) => {
+    const at = rest.findIndex((y) => same(x, y));
+    if (at < 0) return false;
+    rest.splice(at, 1);
+    return true;
+  });
+}
+function same(a, b) {
+  if (a === b) return true;
+  if (a instanceof Date && b instanceof Date)
+    return a.getTime() === b.getTime();
+  if (a instanceof RecordId3 && b instanceof RecordId3)
+    return String(a) === String(b);
+  if (Array.isArray(a) && Array.isArray(b)) {
+    return a.length === b.length && a.every((x, i) => same(x, b[i]));
+  }
+  if (a instanceof Set && b instanceof Set) return sameSet(a, b);
+  if (isPlain(a) && isPlain(b)) {
+    const keys = Object.keys(a);
+    return keys.length === Object.keys(b).length && keys.every((k) => k in b && same(a[k], b[k]));
+  }
+  if (typeof a === "object" && typeof b === "object" && a && b && a.constructor === b.constructor) {
+    return String(a) === String(b);
+  }
+  return false;
+}
+var sign = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+var isNumber = (value) => typeof value === "number" || typeof value === "bigint";
+function compareStrings(a, b) {
+  let i = 0;
+  let j = 0;
+  while (i < a.length && j < b.length) {
+    const x = a.codePointAt(i);
+    const y = b.codePointAt(j);
+    if (x !== y) return x < y ? -1 : 1;
+    i += x > 65535 ? 2 : 1;
+    j += y > 65535 ? 2 : 1;
+  }
+  return sign(a.length - i, b.length - j);
+}
+function compare(a, b) {
+  if (isNumber(a) && isNumber(b)) return sign(a, b);
+  if (typeof a === "string" && typeof b === "string")
+    return compareStrings(a, b);
+  if (a instanceof Date && b instanceof Date)
+    return sign(a.getTime(), b.getTime());
+  return void 0;
+}
+var not = (value) => value === void 0 ? void 0 : !value;
+function ordered(value, arg, test) {
+  const c = compare(value, arg);
+  return c === void 0 ? void 0 : test(c);
+}
+function contains(value, arg) {
+  if (Array.isArray(value)) return value.some((x) => same(x, arg));
+  if (typeof value === "string" && typeof arg === "string")
+    return value.includes(arg);
+  return void 0;
+}
+function shared(value, arg) {
+  if (!Array.isArray(value) || !Array.isArray(arg)) return void 0;
+  return {
+    count: value.filter((x) => arg.some((y) => same(x, y))).length,
+    size: value.length
+  };
+}
+var SET_TESTS = {
+  containsAny: (s) => s.count > 0,
+  anyInside: (s) => s.count > 0,
+  containsNone: (s) => s.count === 0,
+  noneInside: (s) => s.count === 0,
+  allInside: (s) => s.count === s.size
+};
+var text = (value, arg, test) => typeof value === "string" && typeof arg === "string" ? test(value, arg) : void 0;
+function operate(op, value, arg) {
+  switch (op) {
+    case "eq":
+      return same(value, arg);
+    case "ne":
+      return !same(value, arg);
+    case "gt":
+      return ordered(value, arg, (c) => c > 0);
+    case "gte":
+      return ordered(value, arg, (c) => c >= 0);
+    case "lt":
+      return ordered(value, arg, (c) => c < 0);
+    case "lte":
+      return ordered(value, arg, (c) => c <= 0);
+    case "inside":
+      return Array.isArray(arg) ? arg.some((x) => same(value, x)) : void 0;
+    case "notInside":
+      return Array.isArray(arg) ? !arg.some((x) => same(value, x)) : void 0;
+    case "contains":
+      return contains(value, arg);
+    case "containsNot":
+      return not(contains(value, arg));
+    case "containsAll":
+      return Array.isArray(arg) && Array.isArray(value) ? arg.every((y) => value.some((x) => same(x, y))) : void 0;
+    case "startsWith":
+      return text(value, arg, (v, a) => v.startsWith(a));
+    case "endsWith":
+      return text(value, arg, (v, a) => v.endsWith(a));
+    default: {
+      const test = SET_TESTS[op];
+      const counted = test ? shared(value, arg) : void 0;
+      return test && counted ? test(counted) : void 0;
+    }
+  }
+}
+var all = (results) => results.includes(false) ? false : results.includes(void 0) ? void 0 : true;
+var any = (results) => results.includes(true) ? true : results.includes(void 0) ? void 0 : false;
+var ANSWERS_FOR_NONE = /* @__PURE__ */ new Set(["eq", "ne", "inside", "notInside"]);
+var hasFields = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+function fieldTest(condition, value, ctx) {
+  if (isWorkable(condition)) return void 0;
+  if (!isPlain(condition)) return operate("eq", value, condition);
+  return filterTest(condition, value, true, ctx);
+}
+function combinatorTest(key, condition, value, isField, ctx) {
+  if (key === "not") {
+    return isPlain(condition) ? not(filterTest(condition, value, isField, ctx)) : void 0;
+  }
+  if (!Array.isArray(condition) || !condition.every(isPlain)) return void 0;
+  const results = condition.map((c) => filterTest(c, value, isField, ctx));
+  return key === "and" ? all(results) : any(results);
+}
+function operatorTest(key, condition, value, ctx) {
+  if (isWorkable(condition)) return void 0;
+  if (value === void 0 && (ctx.partial || !ANSWERS_FOR_NONE.has(key)))
+    return void 0;
+  return operate(key, value, condition);
+}
+function nestedTest(key, condition, value, isField, ctx) {
+  const container = isField ? isPlain(value) ? value : void 0 : hasFields(value) ? value : void 0;
+  if (!container) return void 0;
+  const child = container[key];
+  if (child === void 0 && ctx.partial) return void 0;
+  return fieldTest(condition, child, ctx);
+}
+function entryTest(key, condition, value, isField, ctx) {
+  const isFieldName = hasFields(value) && key in value;
+  if (!isFieldName && COMBINATORS.has(key))
+    return combinatorTest(key, condition, value, isField, ctx);
+  if (!isFieldName && isField && OPERATORS.has(key))
+    return operatorTest(key, condition, value, ctx);
+  return nestedTest(key, condition, value, isField, ctx);
+}
+function filterTest(filter, value, isField, ctx) {
+  const results = [];
+  for (const [key, condition] of Object.entries(filter)) {
+    if (condition !== void 0)
+      results.push(entryTest(key, condition, value, isField, ctx));
+  }
+  return all(results);
+}
+function matchesWhere(filter, row, options = {}) {
+  if (filter === void 0) return true;
+  return filterTest(filter, row, false, { partial: options.partial ?? false });
+}
+
+// src/store/store.ts
+var isConnectionEvents = (value) => typeof value?.subscribe === "function";
+var isStatusSource = (value) => typeof value?.statusChanges === "function";
+function statusEvents(source) {
+  return {
+    subscribe(event, listener) {
+      const stop = new AbortController();
+      void followStatus(source, stop.signal, (happened) => {
+        if (happened === event) listener();
+      });
+      return () => stop.abort();
+    }
+  };
+}
+async function followStatus(source, signal, onEvent) {
+  let first = true;
+  try {
+    for await (const status of source.statusChanges({ signal })) {
+      if (first) {
+        first = false;
+      } else if (status !== "connecting") {
+        onEvent(status === "closed" ? "disconnected" : status);
+      }
+    }
+  } catch {
+  }
+}
+function keyOf(text2, bindings) {
+  return `${text2}\0${keyOfValue(bindings, [])}`;
+}
+function keyOfValue(value, parents) {
+  switch (typeof value) {
+    case "string":
+      return JSON.stringify(value);
+    case "bigint":
+      return `${value}n`;
+    case "symbol":
+      return `symbol(${value.description ?? ""})`;
+    case "function":
+      return `function(${value.name})`;
+    case "object":
+      break;
+    default:
+      return String(value);
+  }
+  if (value === null) return "null";
+  if (parents.includes(value)) return "[circular]";
+  const inner = [...parents, value];
+  const each = (items) => [...items].map((item) => keyOfValue(item, inner)).join(",");
+  if (Array.isArray(value)) return `[${each(value)}]`;
+  if (value instanceof Set) return `set[${each(value)}]`;
+  if (value instanceof Map)
+    return `map[${[...value].map(([k, v]) => `${keyOfValue(k, inner)}=>${keyOfValue(v, inner)}`).join(",")}]`;
+  if (value instanceof ArrayBuffer) return `buffer(${hex(value)})`;
+  if (ArrayBuffer.isView(value))
+    return `${value.constructor.name}(${hex(value.buffer, value.byteOffset, value.byteLength)})`;
+  if (value instanceof Date) return `date(${value.getTime()})`;
+  const proto = Object.getPrototypeOf(value);
+  if (proto === Object.prototype || proto === null) {
+    const entries = Object.entries(value).map(
+      ([k, v]) => `${JSON.stringify(k)}:${keyOfValue(v, inner)}`
+    );
+    return `{${entries.join(",")}}`;
+  }
+  try {
+    const text2 = toSurqlString(value);
+    if (!text2.startsWith("[object ")) return text2;
+  } catch {
+  }
+  return `class(${value.constructor?.name ?? "unknown"})`;
+}
+var hex = (buffer, offset = 0, length) => Array.from(
+  new Uint8Array(buffer, offset, length),
+  (byte) => byte.toString(16).padStart(2, "0")
+).join("");
+function recordKey(row) {
+  const id = row?.id;
+  return id === void 0 || id === null ? void 0 : String(id);
+}
+var Store = class {
+  constructor(db, options = {}) {
+    this.db = db;
+    this.#idleMs = options.idleMs ?? 100;
+    this.#debounceMs = options.debounceMs ?? 20;
+    const candidate = options.connection ?? db.surreal;
+    this.#connection = isConnectionEvents(candidate) ? candidate : isStatusSource(candidate) ? statusEvents(candidate) : void 0;
+    this.#gate = options.gate;
+    this.#gateOpen = options.gate === void 0;
+    this.#outbox = new Outbox({
+      storage: options.storage ?? memoryStorage(),
+      send: (op) => this.#send(op),
+      acknowledge: (op, row) => this.#acknowledge(op, row),
+      // A write that lost a race with another one was not applied, and sending it
+      // again cannot count it twice, so it is not a refusal. Only a server that
+      // reports the conflict in a structured way (3.1.0 or later) is recognised.
+      isPermanent: (error) => !isTransactionConflict(error) && (isServerFailure(error) || error instanceof OrmError),
+      isOnline: () => (this.#connection === void 0 || this.#online) && this.#gateOpen,
+      onWrite: () => {
+        if (!this.#gateOpen) void this.#open().catch(() => {
+        });
+      },
+      retry: {
+        minMs: options.retry?.minMs ?? 500,
+        maxMs: options.retry?.maxMs ?? 3e4
+      }
+    });
+    this.pending = this.#outbox;
+    this.ready = this.#outbox.ready;
+    this.#watchConnection();
+  }
+  #stores = /* @__PURE__ */ new Map();
+  #idleMs;
+  #debounceMs;
+  #connection;
+  #outbox;
+  #gate;
+  #gateOpen;
+  #opening;
+  /**
+   * Writes that have not been accepted by the database yet, oldest first. The
+   * same array is returned until it changes.
+   */
+  pending;
+  /** Resolves once the writes of an earlier session have been loaded from storage. */
+  ready;
+  #online = true;
+  #unwatch = [];
+  /** Keep track of the connection, and send waiting writes when it returns. */
+  #watchConnection() {
+    const connection = this.#connection;
+    if (!connection) return;
+    this.#unwatch.push(
+      connection.subscribe("connected", () => {
+        this.#online = true;
+        void this.#outbox.flush();
+      })
+    );
+    for (const event of ["reconnecting", "disconnected"]) {
+      this.#unwatch.push(
+        connection.subscribe(event, () => {
+          this.#online = false;
+        })
+      );
+    }
+  }
+  /**
+   * Stop everything the store started: its listeners on the connection, the
+   * sending of the writes that are still waiting, and every running query, even
+   * one that is subscribed. For a store made for a short-lived scope, such as a
+   * request or a test, so that it does not outlive it. A write that is on its
+   * way ends as the database answers, but none is sent or retried after it.
+   * Writes that are waiting stay in storage, and are sent when a store starts
+   * over it again.
+   */
+  dispose() {
+    for (const off of this.#unwatch) off();
+    this.#unwatch = [];
+    this.#outbox.dispose();
+    for (const { stop } of [...this.#stores.values()]) stop();
+  }
+  /**
+   * Open the gate, if there is one and it is not open yet. Only one call to it
+   * is made at a time, and a failed one is forgotten, so the next need tries
+   * again. Writes that were held are sent once it has opened.
+   */
+  #open() {
+    this.#opening ??= (async () => this.#gate?.())().then(
+      () => {
+        this.#opening = void 0;
+        this.#gateOpen = true;
+        void this.#outbox.flush();
+      },
+      (error) => {
+        this.#opening = void 0;
+        throw error;
+      }
+    );
+    return this.#opening;
+  }
+  /** `run`, after the gate has opened. Not wrapped at all when there is no gate. */
+  #gated(run) {
+    if (!this.#gate) return run;
+    return async () => {
+      if (!this.#gateOpen) await this.#open();
+      return run();
+    };
+  }
+  async #send(op) {
+    const db = this.db;
+    if (op.kind === "delete") {
+      await db.delete?.(op.table, op.id)?.execute();
+      return void 0;
+    }
+    const query = op.kind === "create" ? db.upsert?.(op.table, op.id)?.content(op.data ?? {}) : db.update?.(op.table, op.id)?.merge(op.data ?? {});
+    const [row] = await query?.execute() ?? [];
+    if (row === void 0) {
+      throw new OrmError(
+        `${op.table}:${String(op.id)} does not exist, so it cannot be updated`
+      );
+    }
+    return row;
+  }
+  /** Record the result of an accepted write in every running query of its table. */
+  #acknowledge(op, row) {
+    const key = String(new RecordId4(op.table, op.id));
+    for (const { query } of this.#stores.values()) {
+      if (query.table === op.table) query.acknowledge({ key, row });
+    }
+  }
+  /**
+   * Make writes to a table. Each applies to every query of the table at once,
+   * and is sent to the database in order.
+   *
+   * ```ts
+   * const tasks = store.table("task");
+   * const { id, committed } = tasks.create({ title: "Write docs", done: false });
+   * tasks.update(id, { done: true });
+   * await committed;
+   * ```
+   *
+   * Updates merge top-level fields, and the last write to a field wins.
+   */
+  table(tb) {
+    return new TableWriter(tb, this.#outbox);
+  }
+  query(tb, build, options = {}) {
+    const db = this.db;
+    const select = db.select(tb);
+    const query = build ? build(select) : select;
+    const filter = build ? query.clientFilter?.() : void 0;
+    const prepared = query.prepare();
+    const key = `${build ? "refetch" : "direct"}\0${keyOf(prepared.query, prepared.bindings)}`;
+    const existing = this.#stores.get(key);
+    if (existing) return existing.query;
+    let stop = () => {
+    };
+    const store = new QueryStore({
+      table: tb,
+      mode: build ? "refetch" : "direct",
+      overlay: {
+        apply: (rows, direct) => {
+          const ops = this.#outbox.forTable(tb);
+          if (direct) return applyOverlay(rows, ops, recordKey, true);
+          if (!filter) return applyOverlay(rows, ops, recordKey, false);
+          return applyOverlay(
+            rows,
+            ops,
+            recordKey,
+            (row) => !filter.ordered && matchesWhere(filter.where, row, { partial: true }) === true,
+            (row) => matchesWhere(filter.where, row) !== false
+          );
+        },
+        subscribe: this.#outbox.subscribe
+      },
+      membership: filter ? (row) => matchesWhere(filter.where, row) : void 0,
+      insertable: filter ? !filter.ordered : false,
+      fetch: this.#gated(async () => {
+        const result = await query.execute();
+        if (Array.isArray(result)) return result;
+        return result == null ? [] : [result];
+      }),
+      live: (handler) => this.#gated(
+        () => db.live(tb).subscribe(handler)
+      )(),
+      // A row with no key is the record of no write.
+      keyOf: (row) => recordKey(row) ?? "",
+      keyOfId: (id) => String(id),
+      sort: options.sort,
+      onConnection: this.#connection && ((listener) => this.#listen(listener)),
+      // A query that was stopped and replaced can still stop again, when a holder
+      // of it subscribes and leaves: it must not forget the one that replaced it.
+      onDispose: () => {
+        if (this.#stores.get(key)?.query === store) this.#stores.delete(key);
+      },
+      registerStop: (stopQuery) => {
+        stop = stopQuery;
+      },
+      idleMs: this.#idleMs,
+      debounceMs: this.#debounceMs
+    });
+    this.#stores.set(key, { query: store, stop });
+    return store;
+  }
+  #listen(listener) {
+    const connection = this.#connection;
+    const offs = [
+      // Writes go first, so that the read that follows includes them.
+      connection.subscribe("connected", () => {
+        void this.#outbox.flush().finally(() => listener("connected"));
+      }),
+      connection.subscribe("reconnecting", () => listener("disconnected")),
+      connection.subscribe("disconnected", () => listener("disconnected"))
+    ];
+    return () => {
+      for (const off of offs) off();
+    };
+  }
+};
+var idValue = (id) => id instanceof RecordId4 ? id.id : id;
+var newId = () => globalThis.crypto.randomUUID().replaceAll("-", "");
+var TableWriter = class {
+  constructor(tb, outbox) {
+    this.tb = tb;
+    this.outbox = outbox;
+  }
+  #write(kind, id, data) {
+    const committed = this.outbox.enqueue({
+      table: this.tb,
+      id,
+      kind,
+      data
+    });
+    return { id: new RecordId4(this.tb, id), committed };
+  }
+  /**
+   * Create a record. Without an `id`, one is generated here, so the record can
+   * be used straight away, before the database has seen it.
+   */
+  create(data, options = {}) {
+    return this.#write(
+      "create",
+      options.id ?? newId(),
+      data
+    );
+  }
+  /** Change fields of a record. Other fields are left as they are. */
+  update(id, data) {
+    return this.#write("update", idValue(id), data);
+  }
+  /** Delete a record. Deleting one that does not exist is not an error. */
+  delete(id) {
+    return this.#write("delete", idValue(id));
+  }
+};
+function createStore(db, options) {
+  return new Store(db, options);
+}
+
+export {
+  memoryStorage,
+  indexedDbStorage,
+  applyOverlay,
+  QueryStore,
+  Store,
+  TableWriter,
+  createStore
+};
