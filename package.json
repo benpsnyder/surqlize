@@ -63,11 +63,12 @@
 		"@types/react": "^19.0.0",
 		"@types/react-dom": "^19.0.0",
 		"@types/react-test-renderer": "^19.0.0",
+		"effect": "^4.1.7",
 		"react": "^19.0.0",
 		"react-dom": "^19.0.0",
 		"react-test-renderer": "^19.0.0",
 		"solid-js": "^1.8.0",
-		"surrealdb": "^2.1.0",
+		"surrealdb": "file:./vendor/surrealdb.tgz",
 		"svelte": "^5.0.0",
 		"tsup": "^8.5.1",
 		"vue": "^3.3.0"
@@ -91,6 +92,7 @@
 		}
 	},
 	"scripts": {
+		"sdk": "bun scripts/surrealdb-sdk.ts",
 		"all": "bun test && bun run type-check && biome check .",
 		"test": "bun test",
 		"test:unit": "bun test tests/unit/",

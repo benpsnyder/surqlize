@@ -2696,8 +2696,19 @@ The benchmarks in `benchmarks/` need no database. Run them with `bun run bench` 
 
 ## Development
 
+The `surrealdb` 3.0 SDK that this branch builds on is not published to npm.
+`bun run sdk` fetches one pinned commit of
+[`benpsnyder/surrealdb.js`](https://github.com/benpsnyder/surrealdb.js), builds
+its packages and packs the `surrealdb` package into `vendor/surrealdb.tgz`
+(gitignored), which `package.json` names as the dependency. The commit is set
+in one place, `scripts/surrealdb-sdk.ts`. Run it before the first
+`bun install`, and again after the pin changes; it does nothing when the
+tarball for the pinned commit is already there. It needs git and the network.
+CI runs the same command before it installs.
+
 ```bash
-# Install dependencies
+# Build and pack the pinned surrealdb 3.0 SDK, then install dependencies
+bun run sdk
 bun install
 
 # Build the project
