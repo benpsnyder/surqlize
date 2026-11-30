@@ -439,6 +439,13 @@ const [users] = await surreal.withTransaction((tx) =>
 );
 ```
 
+## A table's linked class: `attachedModel`
+
+`TableSchema.model` was the class given to `table(tb, fields, Class)`. It is now
+`TableSchema.attachedModel`, and `model()` is a method: it gives the base class
+of a model, whose instances query through the ORM that read them (see the
+README's "Model helpers"). `table(tb, fields, Class)` works as before.
+
 ## An empty batch
 
 `db.batch()` with no queries still resolves to `[]`. In 0.1 it passed an empty list to the 2.x SDK's `transaction()`, which answered `[]`. The 3.0 SDK refuses an empty request, so surqlize now sends nothing and resolves to `[]` itself. An aborted signal still rejects an empty batch with the signal's reason, as it would a batch with something to send.
