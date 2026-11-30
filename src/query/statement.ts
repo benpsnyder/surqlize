@@ -17,7 +17,7 @@ import { duplicateInstall } from "./request";
  * {@link TypeParseError}, is its `cause`.
  */
 export class QueryDecodeError extends OrmError {
-	readonly _tag = "QueryDecodeError";
+	override readonly _tag = "QueryDecodeError" as const;
 
 	constructor(message: string, options?: { cause?: unknown }) {
 		super(message, options);

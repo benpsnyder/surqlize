@@ -119,5 +119,8 @@
 	},
 	"bin": {
 		"surqlize": "./dist/cli.js"
+	},
+	"overrides": {
+		"surrealdb": "github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.2"
 	}
 }

@@ -2,7 +2,8 @@
 export type OrmErrorTag =
 	| "OrmError"
 	| "ValidationError"
-	| "DuplicateSurrealError";
+	| "DuplicateSurrealError"
+	| "QueryDecodeError";
 
 /**
  * The base of Surqlize's own errors. Each is tagged, so that in
