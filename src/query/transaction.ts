@@ -94,14 +94,14 @@ export class Transaction<T extends AnyTable[] = AnyTable[]> extends Orm<T> {
 	/**
 	 * Commit this transaction to the datastore, applying all changes.
 	 */
-	async commit(): Promise<void> {
-		await this._control.commit();
+	commit(): Promise<void> {
+		return this._control.commit().then(() => undefined);
 	}
 
 	/**
 	 * Cancel this transaction, discarding all changes.
 	 */
-	async cancel(): Promise<void> {
-		await this._control.cancel();
+	cancel(): Promise<void> {
+		return this._control.cancel().then(() => undefined);
 	}
 }

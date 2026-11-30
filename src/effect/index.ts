@@ -37,7 +37,6 @@ import {
 	type Transaction,
 	type TransactionBody,
 	type TransactionFailure,
-	type TransactionHandle,
 	type TransactionOptions,
 	Uuid,
 } from "surrealdb";
@@ -50,10 +49,12 @@ import {
 	build,
 	executeBatch,
 	executeQuery,
+	executeTransaction,
 	type OrmFailure,
 	onSurreal,
 	type PlainOrmError,
 	plainOrmError,
+	type TransactionRegion,
 } from "../query/core";
 import type { LiveQuery } from "../query/live";
 import type { AnyConnection } from "../query/request";
@@ -73,7 +74,7 @@ import {
 	type StoreSnapshot,
 } from "../store";
 
-export type { AnyQuery, OrmFailure, PlainOrmError };
+export type { AnyQuery, OrmFailure, PlainOrmError, TransactionRegion };
 
 /** Any live query Surqlize builds, whatever its ORM, table and type. */
 // biome-ignore lint/suspicious/noExplicitAny: a live query of any ORM and table
@@ -125,18 +126,6 @@ const detached: AnyConnection = (() => {
 		withTransaction: refuse("withTransaction"),
 	};
 })();
-
-/**
- * The bound of a transaction's region in the SDK: a body's need for its own
- * transaction is `Transaction` of it, which `withTransaction` meets. The SDK
- * does not export it; its `TransactionBody` names it.
- */
-export type TransactionRegion =
-	TransactionBody<never, never, never> extends (
-		tx: TransactionHandle<infer Region>,
-	) => unknown
-		? Region
-		: never;
 
 /**
  * The ORM of `surqlize/effect`. Its builders are the Promise API's
@@ -264,7 +253,7 @@ export class EffectOrm<T extends AnyTable[] = AnyTable[]> {
 		| Capability.Transactions
 		| Surreal
 	> {
-		return Surreal.use((db) => db.withTransaction(body, options));
+		return executeTransaction(body, options);
 	}
 
 	/**

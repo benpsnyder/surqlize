@@ -15,10 +15,16 @@
 import { Duration, Effect, Schedule } from "effect";
 import {
 	BoundQuery,
+	type Capability,
 	type Classifier,
 	type Statement,
 	Surreal,
 	SurrealDecodeError,
+	type Transaction,
+	type TransactionBody,
+	type TransactionFailure,
+	type TransactionHandle,
+	type TransactionOptions,
 } from "surrealdb";
 import { OrmError, ValidationError } from "../error";
 import type { AbstractType } from "../types";
@@ -357,3 +363,30 @@ export const invokeApi = <E, R>(
 			request,
 		),
 	);
+
+/**
+ * The bound of a transaction's region in the SDK: a body's need for its own
+ * transaction is `Transaction` of it, which `withTransaction` meets. The SDK
+ * does not export it; its `TransactionBody` names it.
+ */
+export type TransactionRegion =
+	TransactionBody<never, never, never> extends (
+		tx: TransactionHandle<infer Region>,
+	) => unknown
+		? Region
+		: never;
+
+/**
+ * Run `body` in an interactive transaction of the `Surreal` service's
+ * session: it commits when the body succeeds and is cancelled when it fails.
+ * Each query of the body runs on the handle it is given, and needs the
+ * transaction, so none can run outside it.
+ */
+export const executeTransaction = <A, E, R>(
+	body: TransactionBody<A, E, R>,
+	options?: TransactionOptions,
+): Effect.Effect<
+	A,
+	E | TransactionFailure,
+	Exclude<R, Transaction<TransactionRegion>> | Capability.Transactions | Surreal
+> => Surreal.use((db) => db.withTransaction(body, options));

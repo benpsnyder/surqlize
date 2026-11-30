@@ -769,77 +769,87 @@ export class Orm<
 	transaction(): Promise<Transaction<T>>;
 
 	// Method
-	async transaction<R>(
+	//
+	// The Promise facade's edge for a transaction: the SDK's `withTransaction`
+	// of the client or session runs it, an Effect of the SDK's own, and each
+	// query of the body runs the core's Effect on the transaction's handle.
+	transaction<R>(
 		cb?: (tx: Transaction<T>) => Promise<R>,
 	): Promise<Transaction<T> | R> {
 		// Dynamic import to avoid circular dependency
 		// (Transaction extends Orm)
-		const { Transaction: Tx } = await import("../query/transaction");
-		const session = sessionOf(this.surreal, "transaction()");
-		const options = { validate: this.validation, request: this.request };
+		return import("../query/transaction").then(
+			({ Transaction: Tx }): PromiseLike<Transaction<T> | R> => {
+				const session = sessionOf(this.surreal, "transaction()");
+				const options = { validate: this.validation, request: this.request };
 
-		if (cb) {
-			return session.withTransaction(
-				(handle) =>
-					cb(
-						new Tx<T>(
-							handle,
-							{
-								commit: () => Promise.reject(callbackEnds("commit")),
-								cancel: () => Promise.reject(callbackEnds("cancel")),
-							},
-							this.tables,
-							this.lookup,
-							options,
-						),
-					),
-				callOptions(this.request),
-			);
-		}
+				if (cb) {
+					return session.withTransaction(
+						(handle) =>
+							cb(
+								new Tx<T>(
+									handle,
+									{
+										commit: () => Promise.reject(callbackEnds("commit")),
+										cancel: () => Promise.reject(callbackEnds("cancel")),
+									},
+									this.tables,
+									this.lookup,
+									options,
+								),
+							),
+						callOptions(this.request),
+					);
+				}
 
-		// The manual form: the SDK commits when the body resolves and cancels when
-		// it rejects, so the body holds the transaction open until `commit()` or
-		// `cancel()` settles it, and they wait for the SDK's answer.
-		let end!: (commit: boolean) => void;
-		const ended = new Promise<boolean>((resolve) => {
-			end = resolve;
-		});
-		const cancelled = new CancelledTransaction();
-		let opened!: (tx: Transaction<T>) => void;
-		const ready = new Promise<Transaction<T>>((resolve) => {
-			opened = resolve;
-		});
-		const outcome = Promise.resolve(
-			session.withTransaction(async (handle) => {
-				opened(
-					new Tx<T>(
-						handle,
-						{
-							commit: () => {
-								end(true);
-								return outcome;
-							},
-							cancel: () => {
-								end(false);
-								return outcome.catch((error: unknown) => {
-									if (error !== cancelled) throw error;
-								});
-							},
-						},
-						this.tables,
-						this.lookup,
-						options,
-					),
+				// The manual form: the SDK commits when the body resolves and cancels
+				// when it rejects, so the body holds the transaction open until
+				// `commit()` or `cancel()` settles it, and they wait for the SDK's
+				// answer. Its two Promises are the edge: the caller holds them.
+				let end!: (commit: boolean) => void;
+				const ended = new Promise<boolean>((resolve) => {
+					end = resolve;
+				});
+				const cancelled = new CancelledTransaction();
+				let opened!: (tx: Transaction<T>) => void;
+				const ready = new Promise<Transaction<T>>((resolve) => {
+					opened = resolve;
+				});
+				const outcome = Promise.resolve(
+					session.withTransaction((handle) => {
+						opened(
+							new Tx<T>(
+								handle,
+								{
+									commit: () => {
+										end(true);
+										return outcome;
+									},
+									cancel: () => {
+										end(false);
+										return outcome.catch((error: unknown) => {
+											if (error !== cancelled) throw error;
+										});
+									},
+								},
+								this.tables,
+								this.lookup,
+								options,
+							),
+						);
+						return ended.then((commit) => {
+							if (!commit) throw cancelled;
+						});
+					}, callOptions(this.request)),
 				);
-				if (!(await ended)) throw cancelled;
-			}, callOptions(this.request)),
+				return Promise.race([
+					ready,
+					outcome.then((): never => {
+						throw new OrmError("The transaction ended before it began");
+					}),
+				]);
+			},
 		);
-		return Promise.race([
-			ready,
-			outcome.then(() => {
-				throw new OrmError("The transaction ended before it began");
-			}),
-		]);
 	}
 }
 
