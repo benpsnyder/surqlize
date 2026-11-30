@@ -91,6 +91,36 @@ type WithId<Tb extends string, Fd extends TableFields> = "id" extends keyof Fd
 	? Fd
 	: Fd & { id: RecordType<Tb> };
 
+/**
+ * The relation paths a table fetches by default, set by
+ * {@link TableSchema.withFetch}: a field, or a dotted path rooted at one
+ * (`"author"`, `"author.organization"`). Only the head is checked against the
+ * table's fields; SurrealDB checks the rest when the query runs.
+ */
+export type TableFetchPaths<Fd extends TableFields> =
+	| (keyof Fd & string)
+	| `${keyof Fd & string}.${string}`;
+
+/**
+ * The type-level mark of {@link TableSchema.withFetch}: the paths, as the keys
+ * of an object so that a second call adds to the first.
+ */
+export type FetchMark<P extends string> = {
+	readonly "~fetch": { readonly [K in P]: true };
+};
+
+/** The paths a table fetches by default, or `never` for a table that fetches none. */
+export type DefaultFetchOf<S> = S extends {
+	readonly "~fetch": infer M;
+}
+	? keyof M & string
+	: never;
+
+/** The fetch mark of `S`, to carry it onto a table derived from `S`. */
+type CarryFetch<S> = S extends { readonly "~fetch": infer M }
+	? { readonly "~fetch": M }
+	: unknown;
+
 type GetSchemaType<
 	Tb extends string,
 	Fd extends TableFields,
@@ -135,6 +165,42 @@ export class TableSchema<
 	/** Schema metadata used to generate `DEFINE TABLE`. */
 	readonly ddl: Readonly<TableDdl> = {};
 
+	/** The relation paths a select on this table fetches by default; see {@link withFetch}. */
+	readonly defaultFetch: readonly string[] = [];
+
+	/**
+	 * Fetch these relations with every select on this table: a select returns the
+	 * records they reach in place of their ids, and its result type says so, as
+	 * if `.fetch(...paths)` were called on it. A nested path (`"author.org"`)
+	 * fetches each record along it. Writes keep taking record ids.
+	 *
+	 * A query adds to them with `.fetch()` and drops them with `.withoutFetch()`.
+	 * A `.where()` sees the stored record, with its links as ids, because
+	 * SurrealDB filters before it fetches.
+	 *
+	 * @example
+	 * ```ts
+	 * const comment = table("comment", {
+	 *   content: t.string(),
+	 *   author: t.record("user"),
+	 * }).withFetch("author");
+	 *
+	 * const comments = await db.select("comment"); // each `author` is a user
+	 * ```
+	 */
+	withFetch<const P extends TableFetchPaths<Fd>>(
+		...paths: P[]
+	): this & FetchMark<P> {
+		const next = Object.assign(
+			Object.create(Object.getPrototypeOf(this)),
+			this,
+		) as this & FetchMark<P>;
+		(next as { defaultFetch: readonly string[] }).defaultFetch = [
+			...new Set([...this.defaultFetch, ...paths]),
+		];
+		return next;
+	}
+
 	/**
 	 * Add a computed field: a read-only field whose value SurrealDB derives from
 	 * an expression each time the record is read (`DEFINE FIELD … COMPUTED`,
@@ -169,7 +235,7 @@ export class TableSchema<
 		name: N extends "id" | keyof Fd ? never : N,
 		type: T,
 		expression: ComputedExpression<Tb, Fd, T>,
-	): TableSchema<Tb, Fd & { [K in N]: Computed<T> }, I> {
+	): TableSchema<Tb, Fd & { [K in N]: Computed<T> }, I> & CarryFetch<this> {
 		if (name === "id" || name in this._fields || name in this._computed) {
 			throw new OrmError(
 				`Field "${name}" is already defined on table "${this.tb}"`,
@@ -187,9 +253,13 @@ export class TableSchema<
 				[name]: { type, expression } as ComputedDefinition,
 			},
 		);
-		// A computed field changes the fields, not the table's own definition.
+		// A computed field changes the fields, not the table's own definition,
+		// nor what it fetches.
 		(next as { ddl: TableDdl }).ddl = this.ddl;
-		return next;
+		(next as { defaultFetch: readonly string[] }).defaultFetch =
+			this.defaultFetch;
+		return next as TableSchema<Tb, Fd & { [K in N]: Computed<T> }, I> &
+			CarryFetch<this>;
 	}
 
 	/** The names of this table's computed fields. */
