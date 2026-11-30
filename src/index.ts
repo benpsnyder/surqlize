@@ -28,6 +28,7 @@ export type {
 	MissingCapability,
 	Needs,
 	OrmCapability,
+	QueryConnection,
 	RetryOptions,
 	RetryValue,
 	SurrealConnection,

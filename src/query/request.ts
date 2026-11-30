@@ -1,6 +1,10 @@
 import {
 	type Capability,
 	isTransactionConflict,
+	type NoIndexSignature,
+	type OnlyKeysOf,
+	type QueryInput,
+	type QueryOptions,
 	SurrealAlreadyExistsError,
 	SurrealConfigurationError,
 	SurrealNotAllowedError,
@@ -12,6 +16,7 @@ import {
 	SurrealThrownError,
 	SurrealTimeoutError,
 	SurrealValidationError,
+	type WithoutDecoder,
 } from "surrealdb";
 import type {
 	CallOptions,
@@ -57,13 +62,54 @@ export type Needs<S, C> = [C] extends [S]
 export type OrmCapability = Capability.Live | Capability.Transactions;
 
 /**
+ * What the migrator sends through: SurrealQL with its bindings, and no
+ * decoder, which every connection runs whatever its layer provided. A client
+ * over WebSocket or over HTTP fits it, as do one with more services than the
+ * capabilities, a session, and a transaction's handle.
+ *
+ * It restates the SDK's form of `query` without a decoder rather than naming
+ * the SDK's `PromiseQueryCall`, which does not relate across `S` in either
+ * direction, though the same form written out does.
+ */
+export interface QueryConnection {
+	readonly query: <
+		const O extends QueryOptions & CallOptions = QueryOptions & CallOptions,
+	>(
+		query: QueryInput,
+		options?: WithoutDecoder &
+			QueryOptions &
+			CallOptions &
+			O &
+			NoIndexSignature<O> &
+			OnlyKeysOf<O, QueryOptions & CallOptions>,
+	) => PromiseLike<readonly unknown[]>;
+}
+
+/**
  * A connection whatever its layer provided, as Surqlize keeps it once an entry
- * has checked what it needs, and as the migrator takes it: it sends only
- * `query`, which every connection has. The SDK's `S` is invariant, so a client
- * whose layer provided more than the capabilities, such as one over a test
+ * has checked what it needs. The SDK's `S` is invariant, so a client whose
+ * layer provided more than the capabilities, such as one over a test
  * transport, is not a `SurrealConnection` of fewer: `any` is the one argument
  * that every `S` fits. A session's handle is named too, as the compiler relates
  * it to a session of `any` only through its own type.
+ *
+ * A sound form for an entry that needs capabilities, as `orm()` does, waits
+ * on the SDK's `surrealdb/promise` types:
+ *
+ * - `Gate` refuses a member with `MissingCapability`, which the member is not
+ *   assignable to, so a session of more capabilities is not a session of
+ *   fewer. An `in S` annotation cannot be checked through it. The SDK would
+ *   need the gated members in an interface of their own per capability,
+ *   joined to a client of `S` when `S` has the capability: an entry would
+ *   then take, say, a session of `never` with the live and transaction
+ *   members.
+ * - The forms that check a decoder's services against `S`, `PromiseQueryCall`
+ *   and `Write`, do not relate across `S` in either direction, though `S` is
+ *   only in their parameters and the same signatures written out do. The SDK
+ *   would need them to relate, as a written-out signature does.
+ *
+ * Until then the migrator, which needs no capability, takes
+ * {@link QueryConnection}, which is sound.
  */
 export type AnyConnection =
 	// biome-ignore lint/suspicious/noExplicitAny: every client's `S` fits; each entry checks what it needs with `Needs`
