@@ -233,6 +233,30 @@ await surreal.close();
 
 An engine has no users, so the client signs in as no one and may do anything. It has live queries, sessions and transactions, and no HTTP endpoints, so [`db.api()`](#custom-functions-and-api-endpoints) has nothing to call. Each engine in memory is a database of its own. Closing the client closes the engine, and a directory it stored in can then be opened again. Three behaviours of SurrealDB 4.0 are not handled yet: a migration that changes a field of a `SCHEMAFULL` table with rows needs `MIGRATE EXISTING ROWS`, `.split()` on a field the projection renames is refused, and split rows ordered through a hoisted alias come back in another order.
 
+### Connecting to a new namespace and database
+
+Two things about connecting with the 3.0 client, until the SDK changes them:
+
+- **The namespace and database given to `connect` must already exist.** `connect` resolves either way, and when they do not, a query that reads or writes a table fails with `SurrealNotFoundError`.
+- **Give `connect` your credentials as `auth`.** A client that connects without them, and signs in afterwards, logs `a session was restored unauthenticated after a reconnect` on its first connection, though nothing reconnected.
+
+So on a server where they may not exist yet, connect with `auth` alone, then define the namespace and database and select them with `use()`:
+
+```typescript
+import { Redacted } from "effect";
+import { Database, Namespace } from "surrealdb";
+import { SurrealClient } from "surrealdb/promise";
+
+const surreal = await SurrealClient.connect("ws://localhost:8000", {
+  auth: () => ({ username: "root", password: Redacted.make("root") }),
+});
+
+await surreal.query("DEFINE NAMESPACE IF NOT EXISTS app;");
+await surreal.use({ namespace: Namespace("app") });
+await surreal.query("DEFINE DATABASE IF NOT EXISTS main;");
+await surreal.use({ namespace: Namespace("app"), database: Database("main") });
+```
+
 ## Schema definition
 
 ### Tables
@@ -2397,7 +2421,7 @@ Every query, and every [batch](#batch), can be configured with how long and how 
 // Stop waiting when the signal aborts: the promise rejects with its reason
 await db.select("report").signal(AbortSignal.timeout(2_000));
 
-// Give up with a SurrealTimeoutError after 5s (0 waits without limit)
+// Give up with a TimeoutError after 5s (0 waits without limit)
 await db.select("report").requestTimeout(5_000);
 
 // Re-send the query if it fails because of a transaction conflict
@@ -2405,6 +2429,21 @@ await db.update("counter", "visits").set({ n: { "+=": 1 } }).retry();
 ```
 
 Like the other builder methods, they return a new query and leave the original untouched, and signals combine: calling `.signal()` twice abandons the query when either aborts.
+
+A query or batch that runs out of its `.requestTimeout()` rejects with a `DOMException` named `TimeoutError`, as one bounded by `AbortSignal.timeout()` does. Its `cause` is the SDK's `SurrealTimeoutError`, whose `sent` says whether the request had reached the server. A timeout of the connection's own limit, which `.requestTimeout()` did not set, rejects with the SDK's `SurrealTimeoutError` itself.
+
+```typescript
+import { SurrealTimeoutError } from "surrealdb";
+
+try {
+  await db.select("report").requestTimeout(5_000);
+} catch (error) {
+  if (error instanceof DOMException && error.name === "TimeoutError") {
+    const sent = error.cause instanceof SurrealTimeoutError && error.cause.sent;
+    // `sent`: the server may still run the query
+  }
+}
+```
 
 > **Aborting means "stop waiting", and nothing more.** The server is not told, and may carry on. A write that was already sent may or may not have been applied. This holds for `.signal()` and for `.requestTimeout()`, which is not the same thing as the `TIMEOUT` clause above.
 

@@ -1,6 +1,10 @@
 import {
 	type Capability,
 	isTransactionConflict,
+	type NoIndexSignature,
+	type OnlyKeysOf,
+	type QueryInput,
+	type QueryOptions,
 	SurrealAlreadyExistsError,
 	SurrealConfigurationError,
 	SurrealNotAllowedError,
@@ -12,6 +16,7 @@ import {
 	SurrealThrownError,
 	SurrealTimeoutError,
 	SurrealValidationError,
+	type WithoutDecoder,
 } from "surrealdb";
 import type {
 	CallOptions,
@@ -57,13 +62,53 @@ export type Needs<S, C> = [C] extends [S]
 export type OrmCapability = Capability.Live | Capability.Transactions;
 
 /**
+ * What the migrator sends through: SurrealQL with its bindings, and no
+ * decoder, which every connection runs whatever its layer provided. A client
+ * over WebSocket or over HTTP fits it, as do one with more services than the
+ * capabilities, a session, and a transaction's handle.
+ *
+ * It restates the SDK's form of `query` without a decoder rather than naming
+ * the SDK's `PromiseQueryCall`, which does not relate across `S` in either
+ * direction, though the same form written out does.
+ */
+export interface QueryConnection {
+	readonly query: <
+		const O extends QueryOptions & CallOptions = QueryOptions & CallOptions,
+	>(
+		query: QueryInput,
+		options?: WithoutDecoder &
+			QueryOptions &
+			CallOptions &
+			O &
+			NoIndexSignature<O> &
+			OnlyKeysOf<O, QueryOptions & CallOptions>,
+	) => PromiseLike<readonly unknown[]>;
+}
+
+/**
  * A connection whatever its layer provided, as Surqlize keeps it once an entry
- * has checked what it needs, and as the migrator takes it: it sends only
- * `query`, which every connection has. The SDK's `S` is invariant, so a client
- * whose layer provided more than the capabilities, such as one over a test
+ * has checked what it needs. The SDK's `S` is invariant, so a client whose
+ * layer provided more than the capabilities, such as one over a test
  * transport, is not a `SurrealConnection` of fewer: `any` is the one argument
  * that every `S` fits. A session's handle is named too, as the compiler relates
  * it to a session of `any` only through its own type.
+ *
+ * A sound form needs no change to the SDK: the members the ORM calls,
+ * written out as {@link QueryConnection} writes out `query`. Written so, a
+ * form with `query`, `live`, `liveOf`, `transaction` and `withTransaction`
+ * takes a client over WebSocket, one with extra services and a session, and
+ * refuses one over HTTP. It is not applied yet: `db.surreal` is typed by it,
+ * and narrowing it to those members would take the SDK's other calls from
+ * its users.
+ *
+ * The SDK's own types cannot be named for it. `Gate` refuses a member with
+ * `MissingCapability`, which the member is not assignable to, so a session of
+ * more capabilities is not a session of fewer; an `in S` annotation cannot be
+ * checked through it. And `PromiseQueryCall` and `Write`, which check a
+ * decoder's services against `S`, do not relate across `S` in either
+ * direction, though the same signatures written out do. Gated members in an
+ * interface of their own per capability, and those forms relating across
+ * `S`, would let an entry name them instead of restating them.
  */
 export type AnyConnection =
 	// biome-ignore lint/suspicious/noExplicitAny: every client's `S` fits; each entry checks what it needs with `Needs`
@@ -133,6 +178,11 @@ export type RetryValue = boolean | RetryOptions;
  */
 export type RequestOptions = {
 	readonly signals?: readonly AbortSignal[];
+	/**
+	 * How long to wait, in milliseconds, where `0` waits without limit. A call
+	 * that runs out rejects with a `DOMException` named `TimeoutError`, whose
+	 * `cause` is the SDK's `SurrealTimeoutError`.
+	 */
 	readonly requestTimeout?: number;
 	readonly retry?: RetryValue;
 };
