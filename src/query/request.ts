@@ -10,6 +10,7 @@ import {
 	SurrealServerConnectionError,
 	SurrealServerInternalError,
 	SurrealThrownError,
+	SurrealTimeoutError,
 	SurrealValidationError,
 } from "surrealdb";
 import type {
@@ -218,7 +219,8 @@ export async function sendWith<T>(
 	for (let attempt = 0; ; attempt++) {
 		try {
 			return await send(call);
-		} catch (error) {
+		} catch (failure) {
+			const error = timedOut(call, failure);
 			if (!retry || attempt >= retry.attempts || !retry.retryable(error)) {
 				throw error;
 			}
@@ -226,6 +228,34 @@ export async function sendWith<T>(
 			delay = Math.min(delay * retry.retryDelayMultiplier, retry.retryDelayMax);
 		}
 	}
+}
+
+/**
+ * The failure of a call that ran out of the limit `requestTimeout()` gave it,
+ * as the `TimeoutError` Surqlize gives up with: a `DOMException` of that name,
+ * as the SDK's own `timeout` of a call rejects with. The SDK's
+ * `SurrealTimeoutError`, which says whether the call was sent, is its `cause`.
+ * Any other failure comes back as it was, and so does a timeout of the
+ * connection's own limit, which `requestTimeout()` did not set.
+ */
+function timedOut(call: CallOptions, failure: unknown): unknown {
+	const limit = call.requestTimeout;
+	if (
+		!(failure instanceof SurrealTimeoutError) ||
+		limit === undefined ||
+		limit === "none"
+	)
+		return failure;
+	const error = new DOMException(
+		`The server did not answer within ${typeof limit === "number" ? `${limit}ms` : String(limit)}.`,
+		"TimeoutError",
+	);
+	Object.defineProperty(error, "cause", {
+		value: failure,
+		configurable: true,
+		writable: true,
+	});
+	return error;
 }
 
 /** The server's ten kinds of failure: the request reached it and it refused. */
