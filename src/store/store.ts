@@ -118,26 +118,32 @@ function statusEvents(source: StatusSource): ConnectionEvents {
 	return {
 		subscribe(event, listener) {
 			const stop = new AbortController();
-			void (async () => {
-				let first = true;
-				try {
-					for await (const status of source.statusChanges({
-						signal: stop.signal,
-					})) {
-						if (first) {
-							first = false;
-							continue;
-						}
-						const happened = status === "closed" ? "disconnected" : status;
-						if (happened === event) listener();
-					}
-				} catch {
-					// The loop ends when the subscription is stopped or the client closes.
-				}
-			})();
+			void followStatus(source, stop.signal, (happened) => {
+				if (happened === event) listener();
+			});
 			return () => stop.abort();
 		},
 	};
+}
+
+/** Call `onEvent` for each change of `source`'s status after the first, until `signal` aborts. */
+async function followStatus(
+	source: StatusSource,
+	signal: AbortSignal,
+	onEvent: (event: "connected" | "reconnecting" | "disconnected") => void,
+): Promise<void> {
+	let first = true;
+	try {
+		for await (const status of source.statusChanges({ signal })) {
+			if (first) {
+				first = false;
+			} else if (status !== "connecting") {
+				onEvent(status === "closed" ? "disconnected" : status);
+			}
+		}
+	} catch {
+		// The loop ends when the subscription is stopped or the client closes.
+	}
 }
 
 /** A stable key for a query: its text and what it binds. */
