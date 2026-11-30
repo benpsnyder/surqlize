@@ -226,6 +226,13 @@ export class LiveSubscription<T> {
 				this.#end();
 				return;
 			}
+			// The client or the session closed under the loop, which the SDK
+			// reports by interrupting it: the loop is read without a signal, so an
+			// abort can come from nothing else. The query ended with its session.
+			if (error instanceof DOMException && error.name === "AbortError") {
+				this.#end();
+				return;
+			}
 			this.#end();
 			throw error;
 		}
