@@ -2,13 +2,14 @@ import {
 	type Bindings,
 	type Classifier,
 	Duration,
+	type Err,
 	GeometryPoint,
+	type Ok,
 	RecordId,
 	type RecordIdValue,
 	type Statement,
+	type Tagged,
 	Uuid,
-	type ValueOf,
-	type Work,
 } from "surrealdb";
 import { OrmError } from "../error";
 import type { Query } from "../query/abstract";
@@ -23,8 +24,6 @@ import {
 	type AnyConnection,
 	addSignal,
 	callOptions,
-	type Needs,
-	type OrmCapability,
 	type RequestOptions,
 	type SurrealConnection,
 	type SurrealHandle,
@@ -207,7 +206,10 @@ function typeFromValue(value: unknown): AbstractType {
  * Use the {@link orm} factory function to create instances rather than
  * calling the constructor directly.
  */
-export class Orm<T extends AnyTable[] = AnyTable[]> {
+export class Orm<
+	T extends AnyTable[] = AnyTable[],
+	C extends SurrealHandle = SurrealHandle,
+> {
 	/**
 	 * Whether queries check the data they write against the table schema before
 	 * sending it. Off by default; see {@link Orm.validated}.
@@ -218,7 +220,11 @@ export class Orm<T extends AnyTable[] = AnyTable[]> {
 	readonly request: RequestOptions;
 
 	constructor(
-		public readonly surreal: SurrealHandle,
+		/**
+		 * The connection this ORM sends through, typed as it was passed to
+		 * {@link orm}: the SDK's client or session, with all of its calls.
+		 */
+		public readonly surreal: C,
 		public readonly tables: MappedTables<T>,
 		public readonly lookup: CreateSchemaLookup<T>,
 		options: OrmOptions = {},
@@ -241,8 +247,8 @@ export class Orm<T extends AnyTable[] = AnyTable[]> {
 	 * await db.create("user").content({ name: 42 }); // throws ValidationError
 	 * ```
 	 */
-	validated(enabled = true): Orm<T> {
-		return new Orm<T>(this.surreal, this.tables, this.lookup, {
+	validated(enabled = true): Orm<T, C> {
+		return new Orm<T, C>(this.surreal, this.tables, this.lookup, {
 			validate: enabled,
 			request: this.request,
 		});
@@ -639,16 +645,21 @@ export class Orm<T extends AnyTable[] = AnyTable[]> {
 	 * It rejects with what the SDK's `execute` fails with: a failure of the
 	 * transport, a hook's error, or what the statement's `classify` made of the
 	 * server's failure.
+	 *
+	 * Its binding and decoding need no service, as a surqlize query's do: they
+	 * are values or tagged failures, not Effects. The ORM does not know which
+	 * services its connection's layer provided; `surqlize/effect` runs one that
+	 * needs them.
 	 */
-	execute<
-		Args extends readonly unknown[],
-		B extends Work<Bindings>,
-		O extends Work<unknown>,
-		F extends Classifier,
-	>(
-		statement: Statement<Args, B, O, F>,
+	execute<Args extends readonly unknown[], A, F extends Classifier>(
+		statement: Statement<
+			Args,
+			Ok<Bindings> | Err<Tagged>,
+			Ok<A> | Err<Tagged>,
+			F
+		>,
 		...args: NoInfer<Args>
-	): Promise<ValueOf<O>> {
+	): Promise<A> {
 		return sendWith(this.request, (call) =>
 			this.surreal.execute(statement, args, call),
 		);
@@ -699,8 +710,8 @@ export class Orm<T extends AnyTable[] = AnyTable[]> {
 	 * Aborting means "stop waiting", and nothing more: a write that was already
 	 * sent may or may not have been applied.
 	 */
-	withSignal(signal: AbortSignal | undefined): Orm<T> {
-		return new Orm<T>(this.surreal, this.tables, this.lookup, {
+	withSignal(signal: AbortSignal | undefined): Orm<T, C> {
+		return new Orm<T, C>(this.surreal, this.tables, this.lookup, {
 			validate: this.validation,
 			request: addSignal(this.request, signal),
 		});
@@ -785,29 +796,31 @@ export class Orm<T extends AnyTable[] = AnyTable[]> {
 		const ready = new Promise<Transaction<T>>((resolve) => {
 			opened = resolve;
 		});
-		const outcome = session.withTransaction(async (handle) => {
-			opened(
-				new Tx<T>(
-					handle,
-					{
-						commit: () => {
-							end(true);
-							return outcome;
+		const outcome = Promise.resolve(
+			session.withTransaction(async (handle) => {
+				opened(
+					new Tx<T>(
+						handle,
+						{
+							commit: () => {
+								end(true);
+								return outcome;
+							},
+							cancel: () => {
+								end(false);
+								return outcome.catch((error: unknown) => {
+									if (error !== cancelled) throw error;
+								});
+							},
 						},
-						cancel: () => {
-							end(false);
-							return outcome.catch((error: unknown) => {
-								if (error !== cancelled) throw error;
-							});
-						},
-					},
-					this.tables,
-					this.lookup,
-					options,
-				),
-			);
-			if (!(await ended)) throw cancelled;
-		}, callOptions(this.request));
+						this.tables,
+						this.lookup,
+						options,
+					),
+				);
+				if (!(await ended)) throw cancelled;
+			}, callOptions(this.request)),
+		);
 		return Promise.race([
 			ready,
 			outcome.then(() => {
@@ -879,14 +892,14 @@ function isSchemaMap(value: unknown): value is SchemaMap {
  * const users = await db.select("user");
  * ```
  */
-export function orm<C, T extends AnyTable[]>(
-	surreal: SurrealConnection<C> & Needs<C, OrmCapability>,
+export function orm<C extends AnyConnection, T extends AnyTable[]>(
+	surreal: C,
 	...tables: T
-): Orm<T>;
-export function orm<C, S extends SchemaMap>(
-	surreal: SurrealConnection<C> & Needs<C, OrmCapability>,
+): Orm<T, C>;
+export function orm<C extends AnyConnection, S extends SchemaMap>(
+	surreal: C,
 	schema: S,
-): Orm<SchemaMapTables<S>>;
+): Orm<SchemaMapTables<S>, C>;
 /**
  * The form `Parameters<typeof orm>` reads, the last: its connection is the
  * type a WebSocket client has. A call with schemas resolves to a form above.

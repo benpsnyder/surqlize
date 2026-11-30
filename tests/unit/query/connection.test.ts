@@ -12,7 +12,7 @@ import {
 	SurrealClient,
 } from "surrealdb/promise";
 import * as TestTransport from "surrealdb/testing";
-import { orm, t, table } from "../../../src";
+import { type AnyConnection, orm, t, table } from "../../../src";
 import {
 	applied,
 	introspect,
@@ -65,6 +65,48 @@ function orms(
 	orm(http, { user });
 }
 
+/**
+ * Never called: `db.surreal` is the connection given to `orm()`, typed as it
+ * was given, with every call of the SDK's that it has.
+ */
+async function surreals(
+	ws: WebSocketClient,
+	extra: ExtraClient,
+	session: Session,
+	engine: EngineClient,
+) {
+	const fromWs: WebSocketClient = orm(ws, user).surreal;
+	const fromExtra: ExtraClient = orm(extra, { user }).surreal;
+	const fromSession: Session = orm(session, user).validated().surreal;
+	const fromEngine: EngineClient = orm(engine, user).withSignal(
+		undefined,
+	).surreal;
+	await fromWs.close();
+	await fromExtra.version();
+	await fromSession.close();
+	await fromEngine.close();
+}
+
+/**
+ * Never called: the connection an ORM keeps is written out, so it is no
+ * client of `any`, which an HTTP client would fit.
+ */
+function anyConnection(
+	ws: WebSocketClient,
+	extra: ExtraClient,
+	session: Session,
+	engine: EngineClient,
+	http: HttpClient,
+	tx: PromiseQueryable<Capability.All>,
+) {
+	const kept: AnyConnection[] = [ws, extra, session, engine];
+	// @ts-expect-error an HTTP client has no live queries
+	const refused: AnyConnection = http;
+	// @ts-expect-error a transaction's handle has no live queries of its own
+	const handle: AnyConnection = tx;
+	return [kept, refused, handle];
+}
+
 /** Never called: the migrator sends only `query`, which every connection has. */
 async function migrators(
 	ws: WebSocketClient,
@@ -114,6 +156,8 @@ async function migratorConnection(
 describe("connection types", () => {
 	test("each entry takes the connections its capabilities allow", () => {
 		expect(typeof orms).toBe("function");
+		expect(typeof surreals).toBe("function");
+		expect(typeof anyConnection).toBe("function");
 		expect(typeof migrators).toBe("function");
 		expect(typeof migratorConnection).toBe("function");
 	});

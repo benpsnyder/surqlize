@@ -42,7 +42,7 @@ Done when a fresh Bun project and a fresh pnpm workspace each install alpha.1 an
 
 ### 5. Left from alpha.0
 
-- 🟡 `AnyConnection` takes `any` as its type argument, because the SDK's `S` is invariant. Find a sound form with the SDK.
+- ✅ `AnyConnection` takes no `any`: it writes out the members the ORM calls, which relate across the SDK's `S`. It takes a client over WebSocket, on the engine, with extra services, and a session, and refuses one over HTTP. `db.surreal` is the connection given to `orm()`, typed as it was given.
 - ✅ A `requestTimeout()` that runs out is a `DOMException` `TimeoutError`, with the SDK's error as its `cause`. Document it.
 - ✅ Follow the SDK's alpha.3 for two client findings:
   - a namespace and database given to `connect` must already exist;
