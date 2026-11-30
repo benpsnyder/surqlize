@@ -93,23 +93,22 @@ export interface QueryConnection {
  * that every `S` fits. A session's handle is named too, as the compiler relates
  * it to a session of `any` only through its own type.
  *
- * A sound form for an entry that needs capabilities, as `orm()` does, waits
- * on the SDK's `surrealdb/promise` types:
+ * A sound form needs no change to the SDK: the members the ORM calls,
+ * written out as {@link QueryConnection} writes out `query`. Written so, a
+ * form with `query`, `live`, `liveOf`, `transaction` and `withTransaction`
+ * takes a client over WebSocket, one with extra services and a session, and
+ * refuses one over HTTP. It is not applied yet: `db.surreal` is typed by it,
+ * and narrowing it to those members would take the SDK's other calls from
+ * its users.
  *
- * - `Gate` refuses a member with `MissingCapability`, which the member is not
- *   assignable to, so a session of more capabilities is not a session of
- *   fewer. An `in S` annotation cannot be checked through it. The SDK would
- *   need the gated members in an interface of their own per capability,
- *   joined to a client of `S` when `S` has the capability: an entry would
- *   then take, say, a session of `never` with the live and transaction
- *   members.
- * - The forms that check a decoder's services against `S`, `PromiseQueryCall`
- *   and `Write`, do not relate across `S` in either direction, though `S` is
- *   only in their parameters and the same signatures written out do. The SDK
- *   would need them to relate, as a written-out signature does.
- *
- * Until then the migrator, which needs no capability, takes
- * {@link QueryConnection}, which is sound.
+ * The SDK's own types cannot be named for it. `Gate` refuses a member with
+ * `MissingCapability`, which the member is not assignable to, so a session of
+ * more capabilities is not a session of fewer; an `in S` annotation cannot be
+ * checked through it. And `PromiseQueryCall` and `Write`, which check a
+ * decoder's services against `S`, do not relate across `S` in either
+ * direction, though the same signatures written out do. Gated members in an
+ * interface of their own per capability, and those forms relating across
+ * `S`, would let an entry name them instead of restating them.
  */
 export type AnyConnection =
 	// biome-ignore lint/suspicious/noExplicitAny: every client's `S` fits; each entry checks what it needs with `Needs`
