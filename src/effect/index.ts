@@ -33,7 +33,10 @@ import {
 	Surreal,
 	SurrealDecodeError,
 	type SurrealLiveClosedError,
+	type Transaction,
 	type TransactionBody,
+	type TransactionFailure,
+	type TransactionHandle,
 	type TransactionOptions,
 	Uuid,
 } from "surrealdb";
@@ -154,6 +157,18 @@ const detached: SurrealHandle = new Proxy(Object.create(null), {
 	},
 	has: () => false,
 });
+
+/**
+ * The bound of a transaction's region in the SDK: a body's need for its own
+ * transaction is `Transaction` of it, which `withTransaction` meets. The SDK
+ * does not export it; its `TransactionBody` names it.
+ */
+export type TransactionRegion =
+	TransactionBody<never, never, never> extends (
+		tx: TransactionHandle<infer Region>,
+	) => unknown
+		? Region
+		: never;
 
 /**
  * The ORM of `surqlize/effect`. Its builders are the Promise API's
@@ -281,7 +296,13 @@ export class EffectOrm<T extends AnyTable[] = AnyTable[]> {
 	transaction<A, E, R>(
 		body: TransactionBody<A, E, R>,
 		options?: TransactionOptions,
-	) {
+	): Effect.Effect<
+		A,
+		E | TransactionFailure,
+		| Exclude<R, Transaction<TransactionRegion>>
+		| Capability.Transactions
+		| Surreal
+	> {
 		return Surreal.use((db) => db.withTransaction(body, options));
 	}
 
