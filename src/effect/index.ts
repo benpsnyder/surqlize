@@ -23,7 +23,7 @@
  *
  * @module
  */
-import { Effect, Layer, Queue, type Scope, Stream } from "effect";
+import { Effect, Layer, type Scope, Stream } from "effect";
 import {
 	type CallFailure,
 	type Capability,
@@ -372,20 +372,7 @@ export class EffectOrm<T extends AnyTable[] = AnyTable[]> {
  */
 export const storeChanges = <T>(
 	query: QueryStore<T>,
-): Stream.Stream<StoreSnapshot<T>> =>
-	Stream.callback<StoreSnapshot<T>>((queue) =>
-		Effect.acquireRelease(
-			Effect.sync(() => {
-				const publish = () => {
-					Queue.offerUnsafe(queue, query.getSnapshot());
-				};
-				const unsubscribe = query.subscribe(publish);
-				publish();
-				return unsubscribe;
-			}),
-			(unsubscribe) => Effect.sync(unsubscribe),
-		),
-	);
+): Stream.Stream<StoreSnapshot<T>> => query.changes;
 
 /** What a store needs of the client: live queries, and interactive transactions for its writes. */
 export type StoreCapability = Capability.Live | Capability.Transactions;
@@ -423,10 +410,10 @@ export const makeStore = <T extends AnyTable[]>(
 			return { store: createStore(promised, options), client };
 		}),
 		({ store, client }) =>
-			Effect.promise(async () => {
-				store.dispose();
-				await client.close();
-			}),
+			Effect.andThen(
+				Effect.sync(() => store.dispose()),
+				Effect.promise(() => client.close()),
+			),
 	).pipe(Effect.map(({ store }) => store));
 
 /**
