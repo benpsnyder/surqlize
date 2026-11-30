@@ -428,6 +428,43 @@ describe("LIVE SELECT registration", () => {
 		expect(seen).toHaveLength(1);
 	});
 
+	test("kill() with a handler still subscribed raises nothing", async () => {
+		const scheduled: (() => void)[] = [];
+		const original = globalThis.queueMicrotask;
+		globalThis.queueMicrotask = (callback) => {
+			scheduled.push(callback);
+		};
+		try {
+			let interrupt: (error: unknown) => void = () => {};
+			const inner = {
+				id: async () => LiveQueryId("q1"),
+				ids: async function* () {},
+				kill: async () => interrupt(new Error("The call was interrupted.")),
+				[Symbol.asyncIterator]: () => ({
+					next: () =>
+						new Promise((_, reject) => {
+							interrupt = reject;
+						}),
+				}),
+			} as unknown as SdkLiveSubscription<unknown>;
+			const sub = new LiveSubscription(
+				inner,
+				(value) => value,
+				LiveQueryId("q1"),
+				true,
+			);
+			sub.subscribe(() => {});
+			await new Promise((resolve) => setTimeout(resolve, 5));
+			await sub.kill();
+			await new Promise((resolve) => setTimeout(resolve, 25));
+
+			expect(scheduled).toEqual([]);
+			expect(sub.isAlive).toBe(false);
+		} finally {
+			globalThis.queueMicrotask = original;
+		}
+	});
+
 	test("a query that is not restarted ends quietly with its connection", async () => {
 		const sub = new LiveSubscription(
 			sdkSubscription(

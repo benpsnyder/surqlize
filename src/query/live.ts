@@ -195,6 +195,8 @@ export class LiveSubscription<T> {
 				};
 			}
 		} catch (error) {
+			// Killed here: the loop the SDK interrupted is over, and nothing failed.
+			if (!this.#alive) return;
 			// The server ended the query, for example because its table was removed:
 			// that is the final message. Any other end is a failure.
 			if (
