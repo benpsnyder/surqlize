@@ -314,39 +314,103 @@ export type BoundModelConstructor<
 
 /** Per-instance ORM association. Stored in a WeakMap, never on the record. */
 export type ModelRuntimeContext<O extends UnboundOrm = UnboundOrm> = {
-	orm: O;
+	orm?: O;
 	tb: string;
+	invalid?: boolean;
+	lifecycle?: ModelTransactionLifecycle;
 };
+
+/**
+ * What a transaction's records share: the ORM they move to when it commits,
+ * and whether it has ended. Every handle of one transaction (its
+ * `withSignal()` and `validated()` views included) holds the same one.
+ */
+export type ModelTransactionLifecycle = {
+	parent: UnboundOrm;
+	state: "active" | "committed" | "invalid";
+	contexts: Set<ModelRuntimeContext>;
+};
+
+/** How a transaction's handle registers the records it reads. */
+export const registerModelContext = Symbol("surqlize.register.model.context");
+
+type ModelContextRegistrar = {
+	[registerModelContext]?: (context: ModelRuntimeContext) => void;
+};
+
+/** The lifecycle of a transaction opened on `parent`. */
+export function createModelTransactionLifecycle(
+	parent: UnboundOrm,
+): ModelTransactionLifecycle {
+	return { parent, state: "active", contexts: new Set() };
+}
+
+/** The transaction committed: its records now query through its parent ORM. */
+export function commitModelTransactionLifecycle(
+	lifecycle: ModelTransactionLifecycle,
+): void {
+	if (lifecycle.state !== "active") return;
+	lifecycle.state = "committed";
+	for (const context of lifecycle.contexts) {
+		context.orm = lifecycle.parent;
+		context.lifecycle = undefined;
+	}
+	lifecycle.contexts.clear();
+}
+
+/** The transaction was cancelled, or failed: its records refuse their helpers. */
+export function invalidateModelTransactionLifecycle(
+	lifecycle: ModelTransactionLifecycle,
+): void {
+	if (lifecycle.state !== "active") return;
+	lifecycle.state = "invalid";
+	for (const context of lifecycle.contexts) {
+		context.orm = undefined;
+		context.invalid = true;
+		context.lifecycle = undefined;
+	}
+	lifecycle.contexts.clear();
+}
 
 const modelContexts = new WeakMap<object, ModelRuntimeContext>();
 
-/** Attach a model instance to the ORM handle that parsed it. */
+/** Attach a model instance to the ORM or transaction handle that parsed it. */
 export function setModelContext(
 	record: object,
 	context: ModelRuntimeContext,
 ): void {
 	const existing = modelContexts.get(record);
 	if (existing) {
-		if (existing.tb !== context.tb || existing.orm !== context.orm) {
+		if (
+			existing.tb !== context.tb ||
+			modelContextFor(record).orm !== context.orm
+		) {
 			throw new OrmError(
 				"A model instance cannot be shared between different tables or ORM connections",
 			);
 		}
 		return;
 	}
+	const registrar = context.orm as ModelContextRegistrar | undefined;
+	registrar?.[registerModelContext]?.(context);
 	modelContexts.set(record, context);
 }
 
 function modelContextFor<O extends UnboundOrm = UnboundOrm>(
 	record: object,
-): ModelRuntimeContext<O> {
+): ModelRuntimeContext<O> & { orm: O } {
 	const context = modelContexts.get(record);
 	if (!context) {
 		throw new OrmError(
 			"Model record is not bound to an ORM; only hydrated records can use $orm, select(), update(), or delete()",
 		);
 	}
-	return context as ModelRuntimeContext<O>;
+	if (context.invalid || !context.orm) {
+		throw new OrmError(
+			"Model record came from a completed or cancelled transaction and cannot use model helpers",
+		);
+	}
+	return context as ModelRuntimeContext<O> & { orm: O };
 }
 
 function modelId(record: object, tb: string): RecordId {

@@ -88,6 +88,26 @@ describe("model helpers on the Promise API", () => {
 		expect(await db.select(new RecordId("member", "grace"))).toEqual([]);
 	});
 
+	test("a record read in a transaction moves to the ORM when it commits", async () => {
+		const db = orm(getTestDb().surreal, team, members);
+		const kept = await db.transaction(async (tx) => {
+			const Members = (tx as unknown as typeof db).model("member");
+			const [ada] = await Members.byEmail("ada@example.com");
+			expect(ada?.$orm as unknown).toBe(tx);
+			return ada!;
+		});
+		expect(kept.$orm).toBe(db);
+		const [again] = await kept.select();
+		expect(again?.name).toBe("Ada");
+
+		const tx = await db.transaction();
+		const [inside] = await (tx as unknown as typeof db)
+			.model("member")
+			.byEmail("ada@example.com");
+		await tx.cancel();
+		expect(() => inside?.$orm).toThrow("completed or cancelled transaction");
+	});
+
 	test("a write takes the record's data, not its methods", async () => {
 		const db = orm(getTestDb().surreal, team, members);
 		const Members = db.model("member");

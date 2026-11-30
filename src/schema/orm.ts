@@ -74,6 +74,9 @@ import {
 	type AnyModelConstructor,
 	type BoundModelConstructor,
 	bindModelClass,
+	commitModelTransactionLifecycle,
+	createModelTransactionLifecycle,
+	invalidateModelTransactionLifecycle,
 } from "./model";
 import { type AttachedModelOf, TableSchema } from "./table";
 
@@ -855,18 +858,37 @@ export class Orm<
 	): Promise<Transaction<T> | R> {
 		// Dynamic import to avoid circular dependency
 		// (Transaction extends Orm)
-		return import("../query/transaction").then(({ Transaction: Tx }) =>
-			runTransaction<Transaction<T>, R>(
+		// The records a model reads in the transaction move to this ORM when it
+		// commits, and refuse their helpers when it is cancelled or fails.
+		const models = createModelTransactionLifecycle(this);
+		return import("../query/transaction").then(({ Transaction: Tx }) => {
+			const run = runTransaction<Transaction<T>, R>(
 				sessionOf(this.surreal, "transaction()"),
 				this.request,
 				(handle, control) =>
-					new Tx<T>(handle, control, this.tables, this.lookup, {
-						validate: this.validation,
-						request: this.request,
-					}),
+					new Tx<T>(
+						handle,
+						control,
+						this.tables,
+						this.lookup,
+						{ validate: this.validation, request: this.request },
+						models,
+					),
 				cb,
-			),
-		);
+			);
+			// The manual form ends at the transaction's commit() or cancel().
+			if (!cb) return run;
+			return run.then(
+				(result) => {
+					commitModelTransactionLifecycle(models);
+					return result;
+				},
+				(error: unknown) => {
+					invalidateModelTransactionLifecycle(models);
+					throw error;
+				},
+			);
+		});
 	}
 }
 

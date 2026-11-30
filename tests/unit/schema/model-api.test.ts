@@ -76,8 +76,10 @@ type Expect<T extends true> = T;
  * An ORM over a stand-in connection: each query is recorded with its bindings,
  * and answers Ada's row (a DELETE, nothing).
  */
-function createDb() {
+function createDb(commitFails = false) {
 	const calls: { query: string; variables: Record<string, unknown> }[] = [];
+	const transactionCalls = { commit: 0, cancel: 0 };
+	const commitError = new Error("commit failed");
 	const rawUser = {
 		id: new RecordId("user", "ada"),
 		name: "Ada",
@@ -85,14 +87,29 @@ function createDb() {
 		profile: new RecordId("profile", "p1"),
 		profiles: [new RecordId("profile", "p1")],
 	};
+	const query = async (
+		query: string,
+		options: { bindings?: Record<string, unknown> } = {},
+	) => {
+		calls.push({ query, variables: options.bindings ?? {} });
+		if (query.startsWith("(DELETE")) return [[]];
+		return [[rawUser]];
+	};
+	// The SDK's `withTransaction` commits when its body resolves and cancels
+	// when it rejects.
 	const session = {
-		query: async (
-			query: string,
-			options: { bindings?: Record<string, unknown> } = {},
-		) => {
-			calls.push({ query, variables: options.bindings ?? {} });
-			if (query.startsWith("(DELETE")) return [[]];
-			return [[rawUser]];
+		query,
+		withTransaction: async (body: (tx: object) => Promise<unknown>) => {
+			let result: unknown;
+			try {
+				result = await body({ query });
+			} catch (error) {
+				transactionCalls.cancel += 1;
+				throw error;
+			}
+			transactionCalls.commit += 1;
+			if (commitFails) throw commitError;
+			return result;
 		},
 	};
 	const db = orm(
@@ -100,8 +117,12 @@ function createDb() {
 		attachedUser,
 		attachedProfile,
 	);
-	return { db, calls, rawUser };
+	return { db, calls, rawUser, transactionCalls, commitError };
 }
+
+/** `tx.model(tb)`, typed as the ORM's: a transaction's `model()` is not typed. */
+type ModelDb = ReturnType<typeof createDb>["db"];
+const modelOf = (tx: object, _db: ModelDb) => (tx as ModelDb).model("user");
 
 describe("ORM-bound model API", () => {
 	test("attaches immutably while preserving schema modifiers and old class links", () => {
@@ -282,11 +303,63 @@ describe("ORM-bound model API", () => {
 		);
 	});
 
-	test("preserves request scope across aliases", () => {
+	test("preserves request scope and transaction lifecycle across aliases", async () => {
 		const { db, rawUser } = createDb();
 		const scoped = db.withSignal(new AbortController().signal).validated();
 		const scopedRecord = scoped.model("user").hydrate(rawUser);
 		expect(scopedRecord.$orm).toBe(scoped);
+
+		const tx = await db.transaction();
+		const alias = tx.withSignal(new AbortController().signal).validated();
+		const [committedRecord] = modelOf(alias, db)
+			.select()
+			.parseResult([rawUser]);
+		expect(committedRecord!.$orm as unknown).toBe(alias);
+		await tx.commit();
+		expect(committedRecord!.$orm).toBe(db);
+		expect(await committedRecord!.select()).toBeDefined();
+
+		const rollback = await db.transaction();
+		const [cancelledRecord] = modelOf(rollback.validated(), db)
+			.select()
+			.parseResult([rawUser]);
+		await rollback.withSignal(undefined).cancel();
+		expect(() => cancelledRecord!.$orm).toThrow(
+			"completed or cancelled transaction",
+		);
+		expect(() => cancelledRecord!.update()).toThrow(OrmError);
+	});
+
+	test("invalidates models after a failed commit", async () => {
+		const { db, rawUser, transactionCalls, commitError } = createDb(true);
+		const tx = await db.transaction();
+		const [record] = modelOf(tx, db).select().parseResult([rawUser]);
+
+		await expect(tx.commit()).rejects.toBe(commitError);
+		expect(transactionCalls).toEqual({ commit: 1, cancel: 0 });
+		expect(() => record!.$orm).toThrow("completed or cancelled transaction");
+	});
+
+	test("a callback transaction moves its models to the ORM, or invalidates them", async () => {
+		const committed = createDb();
+		const kept = await committed.db.transaction(async (tx) => {
+			const [record] = await modelOf(tx, committed.db).select();
+			expect(record!.$orm as unknown).toBe(tx);
+			return record!;
+		});
+		expect(kept.$orm).toBe(committed.db);
+
+		const failed = createDb();
+		const callbackError = new Error("callback failed");
+		let escaped: User | undefined;
+		await expect(
+			failed.db.transaction(async (tx) => {
+				[escaped] = await modelOf(tx, failed.db).select();
+				throw callbackError;
+			}),
+		).rejects.toBe(callbackError);
+		expect(failed.transactionCalls).toEqual({ commit: 0, cancel: 1 });
+		expect(() => escaped!.$orm).toThrow("completed or cancelled transaction");
 	});
 
 	test("rejects unbound records, bad IDs and reserved row fields", () => {
