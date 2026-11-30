@@ -65,11 +65,30 @@ export interface Port<E, R> {
 		name: string,
 		args: readonly unknown[] | undefined,
 	) => Effect.Effect<unknown, E, R>;
+	/** Invoke a custom API endpoint of the database, by `api::invoke`. */
+	readonly api: (
+		path: string,
+		request: ApiRequest,
+	) => Effect.Effect<ApiAnswer, E, R>;
 	/** Run a statement of the SDK's protocol, version 1. */
 	readonly execute: <A>(
 		statement: AnyStatement<A>,
 		args: readonly unknown[],
 	) => Effect.Effect<A, E, R>;
+}
+
+/** What a call of a custom API endpoint sends. */
+export interface ApiRequest {
+	readonly method: "get" | "post" | "put" | "patch" | "delete" | "trace";
+	readonly body?: unknown;
+}
+
+/** What a custom API endpoint answers, its body not yet decoded. */
+export interface ApiAnswer {
+	readonly ok: boolean;
+	readonly status: number;
+	readonly headers: Readonly<Record<string, string>>;
+	readonly body: unknown;
 }
 
 /** A statement of the SDK's protocol whose hooks need no service. */
@@ -87,6 +106,7 @@ export const surrealPort = (db: Surreal["Service"]) =>
 		query: (text, bindings) => db.query(new BoundQuery(text, bindings)),
 		batch: (query) => db.transaction([query]),
 		run: (name, args) => db.run(name, args),
+		api: (path, request) => db.api().invoke(path, request),
 		execute: (statement, args) =>
 			// The SDK's `execute` types its answer from the statement's own hooks,
 			// which a port names only as `A`.
@@ -318,3 +338,22 @@ export const executeText = <E, R>(
 	request: RequestOptions,
 ): Effect.Effect<void, E, R> =>
 	Effect.asVoid(sent(port.query(text, undefined), request));
+
+/**
+ * Invoke the custom API endpoint `path` through `port`: `check` validates the
+ * request first, when validation is on. The answer's body is not decoded.
+ */
+export const invokeApi = <E, R>(
+	path: string,
+	method: ApiRequest["method"],
+	body: unknown,
+	check: () => void,
+	port: Pick<Port<E, R>, "api">,
+	request: RequestOptions,
+): Effect.Effect<ApiAnswer, E | OrmFailure, R> =>
+	Effect.flatMap(build(check), () =>
+		sent(
+			port.api(path, body === undefined ? { method } : { method, body }),
+			request,
+		),
+	);

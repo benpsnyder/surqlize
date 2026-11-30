@@ -68,6 +68,8 @@ const promisePort = (
 			(session) => fromPromise(() => session.transaction([query], call)),
 		),
 	run: (name, args) => fromPromise(() => handle.run(name, args, call)),
+	api: (path, request) =>
+		fromPromise(() => handle.api().invoke(path, { ...call, ...request })),
 	execute: <A>(statement: AnyStatement<A>, args: readonly unknown[]) =>
 		fromPromise(
 			// The handle's `execute` types its answer from the statement's own
