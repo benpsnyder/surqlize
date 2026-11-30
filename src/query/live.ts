@@ -107,14 +107,25 @@ export class LiveSubscription<T> {
 	#id: LiveQueryId;
 	#alive = true;
 	readonly #stopIds = new AbortController();
+	#unlisten: (() => void) | undefined;
 
 	constructor(
 		private readonly inner: SdkLiveSubscription<unknown>,
 		private readonly mapValue: (raw: unknown) => T,
 		id: LiveQueryId,
 		private readonly managed: boolean,
+		signal?: AbortSignal,
 	) {
 		this.#id = id;
+		// The SDK kills the query when the signal it was registered with aborts,
+		// such as that of a scope made with `withSignal()`. Nothing may be
+		// reading it to see the end, so the subscription ends here.
+		if (signal?.aborted) this.kill().catch(() => {});
+		else if (signal) {
+			const onAbort = () => this.kill().catch(() => {});
+			signal.addEventListener("abort", onAbort, { once: true });
+			this.#unlisten = () => signal.removeEventListener("abort", onAbort);
+		}
 		// A managed subscription is registered again after a reconnect, under a
 		// new id: follow it, so that `id` is the one the server knows now.
 		if (managed) {
@@ -224,6 +235,8 @@ export class LiveSubscription<T> {
 	#end(): void {
 		this.#alive = false;
 		this.#stopIds.abort();
+		this.#unlisten?.();
+		this.#unlisten = undefined;
 	}
 
 	/** Kill the live subscription and stop receiving updates. */
@@ -578,7 +591,13 @@ export class LiveQuery<
 			return type.parse(raw) as V;
 		};
 
-		return new LiveSubscription<V>(inner, mapValue, id, resource !== undefined);
+		return new LiveSubscription<V>(
+			inner,
+			mapValue,
+			id,
+			resource !== undefined,
+			callOptions(this[__ctx].orm.request).signal,
+		);
 	}
 
 	/**
