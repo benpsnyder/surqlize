@@ -1,5 +1,6 @@
-import { Deferred, Effect, Exit } from "effect";
+import { Deferred, Effect, Exit, type Stream, SubscriptionRef } from "effect";
 import { decode, encode } from "./codec";
+import { setNow } from "./state";
 
 /** One write waiting to be sent. */
 export type OutboxOp = {
@@ -144,7 +145,11 @@ type Entry = {
 export class Outbox {
 	#entries: Entry[] = [];
 	#counter = 0;
-	#snapshot: readonly OutboxOp[] = Object.freeze([]);
+	/** The writes waiting to be sent: a new array whenever they change. */
+	readonly #state: SubscriptionRef.SubscriptionRef<readonly OutboxOp[]> =
+		Effect.runSync(
+			SubscriptionRef.make<readonly OutboxOp[]>(Object.freeze([])),
+		);
 	readonly #listeners = new Set<() => void>();
 	#flushing = false;
 	#disposed = false;
@@ -162,7 +167,13 @@ export class Outbox {
 	}
 
 	/** The writes waiting to be sent, oldest first. The same array until it changes. */
-	getSnapshot = (): readonly OutboxOp[] => this.#snapshot;
+	getSnapshot = (): readonly OutboxOp[] =>
+		SubscriptionRef.getUnsafe(this.#state);
+
+	/** The writes waiting to be sent, as a `Stream`: those now, then each change. */
+	get changes(): Stream.Stream<readonly OutboxOp[]> {
+		return SubscriptionRef.changes(this.#state);
+	}
 
 	/** Subscribe to changes of the waiting writes. */
 	subscribe = (listener: () => void): (() => void) => {
@@ -294,7 +305,7 @@ export class Outbox {
 	}
 
 	#changed(): void {
-		this.#snapshot = Object.freeze(this.#entries.map((e) => e.op));
+		setNow(this.#state, Object.freeze(this.#entries.map((e) => e.op)));
 		for (const listener of [...this.#listeners]) listener();
 	}
 

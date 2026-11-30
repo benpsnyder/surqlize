@@ -9,6 +9,7 @@ import {
 	LiveQueryId,
 	type RecordId,
 	Surreal,
+	SurrealCallTerminatedError,
 	SurrealConnectionUnavailableError,
 	type SurrealDecodeError,
 	SurrealLiveClosedError,
@@ -121,9 +122,11 @@ function endOf(cause: Cause.Cause<unknown>): "killed" | "quiet" | "failed" {
 	if (error instanceof SurrealLiveClosedError) {
 		if (error.reason === "killed") return "killed";
 		if (error.reason === "disconnected") return "quiet";
-		// A restart that was waiting for the connection when the client closed.
+		// A restart that was waiting for the connection, or for the answer to its
+		// LIVE SELECT, when the client closed.
 		if (
-			error.cause instanceof SurrealConnectionUnavailableError &&
+			(error.cause instanceof SurrealConnectionUnavailableError ||
+				error.cause instanceof SurrealCallTerminatedError) &&
 			error.cause.reason === "closed"
 		)
 			return "quiet";
