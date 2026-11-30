@@ -1,5 +1,10 @@
 import { Redacted } from "effect";
-import { Database, isWebSocketUrl, Namespace, type WebSocketUrl } from "surrealdb";
+import {
+	Database,
+	isWebSocketUrl,
+	Namespace,
+	type WebSocketUrl,
+} from "surrealdb";
 import { SurrealClient } from "surrealdb/promise";
 import { edge, orm, t, table } from "../../src";
 
