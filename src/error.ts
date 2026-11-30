@@ -42,6 +42,9 @@ export class ValidationError extends OrmError {
  * rejection is kept as `cause`.
  */
 export class DuplicateSurrealError extends OrmError {
+	/** Its tag, as a statement's `classify` gives it to the SDK. */
+	readonly _tag = "DuplicateSurrealError";
+
 	constructor(options?: { cause?: unknown }) {
 		super(
 			[

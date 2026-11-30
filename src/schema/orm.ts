@@ -1,9 +1,14 @@
 import {
+	type Bindings,
+	type Classifier,
 	Duration,
 	GeometryPoint,
 	RecordId,
 	type RecordIdValue,
+	type Statement,
 	Uuid,
+	type ValueOf,
+	type Work,
 } from "surrealdb";
 import { OrmError } from "../error";
 import type { Query } from "../query/abstract";
@@ -23,6 +28,7 @@ import {
 	type RequestOptions,
 	type SurrealConnection,
 	type SurrealHandle,
+	sendWith,
 	sessionOf,
 } from "../query/request";
 import { SelectQuery } from "../query/select";
@@ -616,6 +622,36 @@ export class Orm<T extends AnyTable[] = AnyTable[]> {
 			callOptions(this.request),
 		);
 		return schema.returns.parse(result);
+	}
+
+	/**
+	 * Run a statement of the SDK's protocol, version 1, through the SDK's
+	 * `execute`, on this ORM's connection or transaction and with its signals.
+	 * The statement is a surqlize query's, from {@link Query.statement}, or any
+	 * other producer's; the arguments are those its `bind` takes, and the result
+	 * is what its `decode` gives.
+	 *
+	 * ```ts
+	 * const adults = db.select("user").where((u) => u.age.gte(18)).statement();
+	 * const users = await db.execute(adults); // typed as `await` of the query is
+	 * ```
+	 *
+	 * It rejects with what the SDK's `execute` fails with: a failure of the
+	 * transport, a hook's error, or what the statement's `classify` made of the
+	 * server's failure.
+	 */
+	execute<
+		Args extends readonly unknown[],
+		B extends Work<Bindings>,
+		O extends Work<unknown>,
+		F extends Classifier,
+	>(
+		statement: Statement<Args, B, O, F>,
+		...args: NoInfer<Args>
+	): Promise<ValueOf<O>> {
+		return sendWith(this.request, (call) =>
+			this.surreal.execute(statement, args, call),
+		);
 	}
 
 	/**
