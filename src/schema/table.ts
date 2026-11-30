@@ -8,6 +8,7 @@ import {
 	type RecordType,
 	t,
 } from "../types";
+import { SurqlExpression } from "../types/classes";
 import {
 	__ctx,
 	__display,
@@ -73,7 +74,7 @@ export type ComputedExpression<
 
 type ComputedDefinition = {
 	readonly type: AbstractType;
-	readonly expression: (row: never, db: never) => Workable;
+	readonly expression: ((row: never, db: never) => Workable) | SurqlExpression;
 };
 
 /** A record mapping field names to their type definitions. */
@@ -142,13 +143,14 @@ export class TableSchema<
 	 * be written: it is left out of the input types of `create`, `update`,
 	 * `upsert`, `insert` and `relate`.
 	 *
-	 * The field must exist in the database before it can be read. Create it with
-	 * {@link Orm.defineComputed}, or run {@link TableSchema.computedStatements}
-	 * in a migration.
+	 * The field must exist in the database before it can be read. The migrator
+	 * and `generateSchema` define it with the table's other fields, after them;
+	 * {@link Orm.defineComputed} defines it on its own.
 	 *
 	 * @param name - The field name.
 	 * @param type - The type of the computed value.
-	 * @param expression - Builds the expression from the row and the ORM.
+	 * @param expression - Builds the expression from the row and the ORM, or is
+	 * raw SurrealQL from `expr()`, for an expression the builder cannot write.
 	 *
 	 * @example
 	 * ```ts
@@ -163,12 +165,18 @@ export class TableSchema<
 	 *       .wrap()
 	 *       .len(),
 	 * );
+	 *
+	 * const member = table("member", { grants: t.array(t.string()) }).computed(
+	 *   "permissions",
+	 *   t.array(t.string()),
+	 *   expr("array::distinct($this.grants)"),
+	 * );
 	 * ```
 	 */
 	computed<const N extends string, T extends AbstractType>(
 		name: N extends "id" | keyof Fd ? never : N,
 		type: T,
-		expression: ComputedExpression<Tb, Fd, T>,
+		expression: ComputedExpression<Tb, Fd, T> | SurqlExpression,
 	): TableSchema<Tb, Fd & { [K in N]: Computed<T> }, I> {
 		if (name === "id" || name in this._fields || name in this._computed) {
 			throw new OrmError(
@@ -198,15 +206,19 @@ export class TableSchema<
 	}
 
 	/**
-	 * Render a `DEFINE FIELD OVERWRITE … COMPUTED …` statement for each computed
-	 * field. Values are inlined, because a `DEFINE` statement cannot take
-	 * parameters.
+	 * The SurrealQL each computed field derives its value from, by name. An
+	 * `expr()` is its own text; an expression of the query builder is rendered
+	 * against `orm`, parenthesised, with its values inlined, because a `DEFINE`
+	 * statement cannot take parameters.
 	 *
-	 * @param orm - The ORM the expressions are built against.
+	 * @param orm - The ORM a builder expression is built against.
 	 */
 	// biome-ignore lint/suspicious/noExplicitAny: accepts an ORM over any tables
-	computedStatements(orm: Orm<any>): string[] {
+	computedExpressions(orm: Orm<any>): [name: string, sql: string][] {
 		return Object.entries(this._computed).map(([name, def]) => {
+			if (def.expression instanceof SurqlExpression) {
+				return [name, def.expression.sql.trim()];
+			}
 			const id = Symbol();
 			const row = actionable({
 				[__ctx]: { orm, id } as WorkableContext,
@@ -214,14 +226,36 @@ export class TableSchema<
 				[__display]: ({ contextId }) =>
 					contextId === id ? "$this" : "$parent",
 			});
-			const expression = (
-				def.expression as (r: unknown, db: unknown) => Workable
-			)(row, orm);
-			const sql = expression[__display](
-				displayContext({ var: inlineValue, variables: {}, contextId: id }),
-			);
-			return `DEFINE FIELD OVERWRITE ${escapeIdent(name)} ON TABLE ${escapeIdent(this.tb)} COMPUTED (${sql})`;
+			try {
+				const expression = (
+					def.expression as (r: unknown, db: unknown) => Workable
+				)(row, orm);
+				const sql = expression[__display](
+					displayContext({ var: inlineValue, variables: {}, contextId: id }),
+				);
+				return [name, `(${sql})`];
+			} catch (cause) {
+				if (cause instanceof OrmError) throw cause;
+				// Most often a query of a table the ORM does not hold.
+				throw new OrmError(
+					`The computed field "${this.tb}.${name}" could not be rendered against the tables ${Object.keys(orm.tables).join(", ")}: does it query one they leave out? (${cause instanceof Error ? cause.message : String(cause)})`,
+				);
+			}
 		});
+	}
+
+	/**
+	 * Render a `DEFINE FIELD OVERWRITE … COMPUTED …` statement for each computed
+	 * field, from {@link TableSchema.computedExpressions}.
+	 *
+	 * @param orm - The ORM the expressions are built against.
+	 */
+	// biome-ignore lint/suspicious/noExplicitAny: accepts an ORM over any tables
+	computedStatements(orm: Orm<any>): string[] {
+		return this.computedExpressions(orm).map(
+			([name, sql]) =>
+				`DEFINE FIELD OVERWRITE ${escapeIdent(name)} ON TABLE ${escapeIdent(this.tb)} COMPUTED ${sql}`,
+		);
 	}
 
 	// A table is immutable (`computed()` returns a new one), so what it derives

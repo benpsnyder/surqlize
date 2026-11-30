@@ -364,7 +364,19 @@ await db.create("user").set({ first: "Ada", last: "Lovelace" });
 await db.create("user").set({ fullName: "x" }); // type error
 ```
 
-The field must exist in the database before it can be read. Create it with `db.defineComputed()` (all tables, or pass table names), or put the statements from `user.computedStatements(db)` into a migration:
+An expression the query builder cannot write is given as raw SurrealQL with `expr()`:
+
+```typescript
+import { expr, table, t } from "surqlize";
+
+const member = table("member", { grants: t.array(t.string()) }).computed(
+  "permissions",
+  t.array(t.string()),
+  expr("array::distinct($this.grants)"),
+);
+```
+
+The field must exist in the database before it can be read. The migrator defines it with the table's other fields, after them: it creates it, redefines it with `OVERWRITE` when its expression changes, restores the old one on rollback, and removes it under `removeMissing` once the schema drops it. `generateSchema(db)` and `defineSchema(user)` include it too. To define computed fields on their own, run `db.defineComputed()` (all tables, or pass table names):
 
 ```typescript illustrative
 await db.defineComputed();
@@ -375,6 +387,7 @@ Notes:
 
 - The `db` passed to the expression is untyped, because the tables are registered after they are defined. Annotate the parameter (`db: Orm<[typeof post]>`) to type the tables it queries.
 - Tables read by an expression must exist when a record is read, and the expression is inlined into the `DEFINE` statement, so it cannot use query parameters.
+- The migrator renders an expression against the tables it is given, so a migration that includes a table with a computed field includes the tables its expression queries.
 
 ### Linking a class to a table
 

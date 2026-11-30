@@ -456,3 +456,22 @@ const results = await db.batch(); // [], nothing is sent
 
 await db.batch().signal(AbortSignal.abort(reason)); // rejects with `reason`
 ```
+
+## Computed fields under the migrator
+
+The migrator and `generateSchema()` define a table's computed fields with its other fields, each as `DEFINE FIELD … COMPUTED`. In 0.1 the migrator defined a computed field as an ordinary field of its type, and `db.defineComputed()` had to run after it to make it computed. A field an earlier migration defined that way is redefined as computed by the next `migrate`, which `plan` shows as a `field.modify`. `.computed()` also takes raw SurrealQL, `expr("…")`, for an expression the query builder cannot write.
+
+Before:
+
+```ts
+await migrate(surreal, [user, post]); // DEFINE FIELD fullName … TYPE string
+await db.defineComputed(); // DEFINE FIELD OVERWRITE fullName … COMPUTED (…)
+```
+
+After:
+
+```ts
+await migrate(surreal, [user, post]); // DEFINE FIELD fullName … COMPUTED (…)
+```
+
+`db.defineComputed()` still defines computed fields on their own.
