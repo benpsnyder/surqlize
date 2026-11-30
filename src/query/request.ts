@@ -1,10 +1,11 @@
 import { type Capability, isTransactionConflict } from "surrealdb";
 import type {
 	CallOptions,
+	PromiseQueryable,
 	PromiseSession,
 	SurrealClient,
 } from "surrealdb/promise";
-import { DuplicateSurrealError } from "../error";
+import { DuplicateSurrealError, OrmError } from "../error";
 
 /**
  * The SDK handle an {@link Orm} sends its queries through: a client from
@@ -17,6 +18,41 @@ import { DuplicateSurrealError } from "../error";
 export type SurrealConnection =
 	| SurrealClient<Capability.All>
 	| PromiseSession<Capability.All>;
+
+/**
+ * The handle `withTransaction` gives its body: the queries of a session, run
+ * inside the transaction. A {@link Transaction} sends its queries through it.
+ */
+export type SurrealTransactionHandle = PromiseQueryable<Capability.All>;
+
+/** What an {@link Orm} sends through: a connection, or a transaction's handle. */
+export type SurrealHandle = SurrealConnection | SurrealTransactionHandle;
+
+/**
+ * The connection behind `handle`, for what only a session can do: batches,
+ * transactions and live queries. A transaction's handle cannot do them.
+ */
+export function sessionOf(
+	handle: SurrealHandle,
+	what: string,
+): SurrealConnection {
+	if ("withTransaction" in handle && "live" in handle) return handle;
+	throw new OrmError(
+		`${what} cannot be used inside a transaction. Run it on the ORM instead.`,
+	);
+}
+
+/** Request options of `outer`, such as an ORM's signal, with those of `inner`. */
+export function mergeRequest(
+	outer: RequestOptions,
+	inner: RequestOptions,
+): RequestOptions {
+	if (!outer.signals?.length) return inner;
+	return {
+		...inner,
+		signals: [...outer.signals, ...(inner.signals ?? [])],
+	};
+}
 
 /**
  * How {@link Query.retry} re-sends a query that failed because of a
@@ -159,7 +195,7 @@ const EMPTY_SUBJECT = /Cannot execute \w+ statement using value:\s*\{\s*\}/;
  * another copy of the package.
  */
 export function diagnoseSdkError(
-	_connection: SurrealConnection,
+	_connection: SurrealHandle,
 	error: unknown,
 ): unknown {
 	if (error instanceof Error && EMPTY_SUBJECT.test(error.message)) {
@@ -170,7 +206,7 @@ export function diagnoseSdkError(
 
 /** Await `run`, translating a duplicate-install failure with {@link diagnoseSdkError}. */
 export async function withSdkDiagnosis<T>(
-	connection: SurrealConnection,
+	connection: SurrealHandle,
 	run: () => PromiseLike<T>,
 ): Promise<T> {
 	try {

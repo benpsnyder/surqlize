@@ -14,7 +14,14 @@ import { DeleteQuery } from "../query/delete";
 import { InsertQuery } from "../query/insert";
 import { LiveQuery } from "../query/live";
 import { type RelateEndpoint, RelateQuery } from "../query/relate";
-import type { SurrealConnection } from "../query/request";
+import {
+	addSignal,
+	callOptions,
+	type RequestOptions,
+	type SurrealConnection,
+	type SurrealHandle,
+	sessionOf,
+} from "../query/request";
 import { SelectQuery } from "../query/select";
 import type { Transaction } from "../query/transaction";
 import { UpdateQuery } from "../query/update";
@@ -73,6 +80,8 @@ export type SchemaMap = Record<string, AnyTable>;
 export type OrmOptions = {
 	/** Validate written data against the table schema before sending it. */
 	validate?: boolean;
+	/** How every query of the ORM is sent: the signals of `withSignal()`. */
+	request?: RequestOptions;
 };
 
 // Convert the union of a schema map's values into a tuple so the object form of
@@ -196,13 +205,17 @@ export class Orm<T extends AnyTable[] = AnyTable[]> {
 	 */
 	readonly validation: boolean;
 
+	/** How every query of this ORM is sent: the signals of {@link Orm.withSignal}. */
+	readonly request: RequestOptions;
+
 	constructor(
-		public readonly surreal: SurrealConnection,
+		public readonly surreal: SurrealHandle,
 		public readonly tables: MappedTables<T>,
 		public readonly lookup: CreateSchemaLookup<T>,
 		options: OrmOptions = {},
 	) {
 		this.validation = options.validate ?? false;
+		this.request = options.request ?? {};
 	}
 
 	/**
@@ -222,6 +235,7 @@ export class Orm<T extends AnyTable[] = AnyTable[]> {
 	validated(enabled = true): Orm<T> {
 		return new Orm<T>(this.surreal, this.tables, this.lookup, {
 			validate: enabled,
+			request: this.request,
 		});
 	}
 
@@ -265,7 +279,10 @@ export class Orm<T extends AnyTable[] = AnyTable[]> {
 				: [];
 		});
 		if (statements.length === 0) return;
-		await this.surreal.query(`${statements.join(";\n")};`);
+		await this.surreal.query(
+			`${statements.join(";\n")};`,
+			callOptions(this.request),
+		);
 	}
 
 	/**
@@ -593,6 +610,7 @@ export class Orm<T extends AnyTable[] = AnyTable[]> {
 		const result = await this.surreal.run(
 			`fn::${schema.name}`,
 			args as unknown[] | undefined,
+			callOptions(this.request),
 		);
 		return schema.returns.parse(result);
 	}
@@ -616,7 +634,12 @@ export class Orm<T extends AnyTable[] = AnyTable[]> {
 	 * ```
 	 */
 	api<E extends ApiEndpointSchema[]>(...endpoints: E) {
-		return new ApiClient(this.surreal, endpoints, this.validation);
+		return new ApiClient(
+			this.surreal,
+			endpoints,
+			this.validation,
+			this.request,
+		);
 	}
 
 	/**
@@ -638,12 +661,10 @@ export class Orm<T extends AnyTable[] = AnyTable[]> {
 	 * sent may or may not have been applied.
 	 */
 	withSignal(signal: AbortSignal | undefined): Orm<T> {
-		return new Orm<T>(
-			this.surreal.withSignal(signal),
-			this.tables,
-			this.lookup,
-			{ validate: this.validation },
-		);
+		return new Orm<T>(this.surreal, this.tables, this.lookup, {
+			validate: this.validation,
+			request: addSignal(this.request, signal),
+		});
 	}
 
 	/**
@@ -660,7 +681,11 @@ export class Orm<T extends AnyTable[] = AnyTable[]> {
 	 */
 	// biome-ignore lint/suspicious/noExplicitAny: required for generic constraint flexibility
 	batch<Q extends Query<any, any>[]>(...queries: Q): BatchQuery<Q> {
-		return new BatchQuery(this.surreal, queries);
+		return new BatchQuery(
+			sessionOf(this.surreal, "batch()"),
+			queries,
+			this.request,
+		);
 	}
 
 	/**
@@ -691,22 +716,84 @@ export class Orm<T extends AnyTable[] = AnyTable[]> {
 		// Dynamic import to avoid circular dependency
 		// (Transaction extends Orm)
 		const { Transaction: Tx } = await import("../query/transaction");
-		const surrealTx = await this.surreal.beginTransaction();
-		const tx = new Tx<T>(surrealTx, this.tables, this.lookup, {
-			validate: this.validation,
-		});
+		const session = sessionOf(this.surreal, "transaction()");
+		const options = { validate: this.validation, request: this.request };
 
-		if (!cb) return tx;
-
-		try {
-			const result = await cb(tx);
-			await tx.commit();
-			return result;
-		} catch (e) {
-			await tx.cancel();
-			throw e;
+		if (cb) {
+			return session.withTransaction(
+				(handle) =>
+					cb(
+						new Tx<T>(
+							handle,
+							{
+								commit: () => Promise.reject(callbackEnds("commit")),
+								cancel: () => Promise.reject(callbackEnds("cancel")),
+							},
+							this.tables,
+							this.lookup,
+							options,
+						),
+					),
+				callOptions(this.request),
+			);
 		}
+
+		// The manual form: the SDK commits when the body resolves and cancels when
+		// it rejects, so the body holds the transaction open until `commit()` or
+		// `cancel()` settles it, and they wait for the SDK's answer.
+		let end!: (commit: boolean) => void;
+		const ended = new Promise<boolean>((resolve) => {
+			end = resolve;
+		});
+		const cancelled = new CancelledTransaction();
+		let opened!: (tx: Transaction<T>) => void;
+		const ready = new Promise<Transaction<T>>((resolve) => {
+			opened = resolve;
+		});
+		const outcome = session.withTransaction(async (handle) => {
+			opened(
+				new Tx<T>(
+					handle,
+					{
+						commit: () => {
+							end(true);
+							return outcome;
+						},
+						cancel: () => {
+							end(false);
+							return outcome.catch((error: unknown) => {
+								if (error !== cancelled) throw error;
+							});
+						},
+					},
+					this.tables,
+					this.lookup,
+					options,
+				),
+			);
+			if (!(await ended)) throw cancelled;
+		}, callOptions(this.request));
+		return Promise.race([
+			ready,
+			outcome.then(() => {
+				throw new OrmError("The transaction ended before it began");
+			}),
+		]);
 	}
+}
+
+/** What the body of a manual transaction rejects with, so that the SDK cancels it. */
+class CancelledTransaction extends Error {
+	constructor() {
+		super("The transaction was cancelled");
+	}
+}
+
+/** A callback transaction ends with its callback: it has no commit or cancel. */
+function callbackEnds(what: "commit" | "cancel"): OrmError {
+	return new OrmError(
+		`${what}() cannot be called in the callback form of transaction(): the transaction commits when the callback resolves and is cancelled when it rejects.`,
+	);
 }
 
 /**

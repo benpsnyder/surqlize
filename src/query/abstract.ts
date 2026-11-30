@@ -13,6 +13,7 @@ import {
 import { type Actionable, actionable } from "../utils/actionable";
 import {
 	addSignal,
+	mergeRequest,
 	type RequestOptions,
 	type RetryValue,
 	sendWith,
@@ -271,9 +272,9 @@ export abstract class Query<
 		this.assertInput();
 		const ctx = displayContext();
 		const query = this[__display](ctx);
-		const { surreal } = this[__ctx].orm;
+		const { surreal, request } = this[__ctx].orm;
 		const [result] = await withSdkDiagnosis(surreal, () =>
-			sendWith(this._request, (call) =>
+			sendWith(mergeRequest(request, this._request), (call) =>
 				surreal.query(query, { bindings: ctx.variables, ...call }),
 			),
 		);

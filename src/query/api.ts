@@ -7,7 +7,11 @@ import type {
 } from "../schema/api";
 import type { AbstractType } from "../types";
 import { checkValue, throwIfInvalid } from "../validation.ts";
-import type { SurrealConnection } from "./request.ts";
+import {
+	callOptions,
+	type RequestOptions,
+	type SurrealHandle,
+} from "./request.ts";
 
 // ---------------------------------------------------------------------------
 // Type-level helpers
@@ -95,9 +99,10 @@ export class ApiClient<E extends ApiEndpointSchema[] = ApiEndpointSchema[]> {
 	private schemas: Map<string, ApiMethods>;
 
 	constructor(
-		private readonly surreal: SurrealConnection,
+		private readonly surreal: SurrealHandle,
 		endpoints: E,
 		private readonly validate = false,
+		private readonly request: RequestOptions = {},
 	) {
 		this.schemas = new Map();
 		for (const ep of endpoints) {
@@ -138,6 +143,7 @@ export class ApiClient<E extends ApiEndpointSchema[] = ApiEndpointSchema[]> {
 			);
 		}
 		const response = await this.surreal.api().invoke(path, {
+			...callOptions(this.request),
 			method,
 			...(body !== undefined ? { body } : {}),
 		});
