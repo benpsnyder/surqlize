@@ -23,13 +23,12 @@
  *
  * @module
  */
-import { Effect, Layer, Queue, type Scope, Stream } from "effect";
+import { Effect, Layer, type Scope, Stream } from "effect";
 import {
 	BoundQuery,
 	type CallFailure,
 	type Capability,
 	type LiveEvent,
-	LiveQueryId,
 	type Queryable,
 	Surreal,
 	type SurrealDecodeError,
@@ -38,11 +37,9 @@ import {
 	type TransactionBody,
 	type TransactionFailure,
 	type TransactionOptions,
-	Uuid,
 } from "surrealdb";
 import { SurrealClient } from "surrealdb/promise";
 import { OrmError, ValidationError } from "../error";
-import { decoderOf } from "../query/abstract";
 import type { BatchResult } from "../query/batch";
 import {
 	type AnyQuery,
@@ -53,10 +50,9 @@ import {
 	type OrmFailure,
 	onSurreal,
 	type PlainOrmError,
-	plainOrmError,
 	type TransactionRegion,
 } from "../query/core";
-import type { LiveQuery } from "../query/live";
+import { type LiveQuery, registerLive } from "../query/live";
 import type { AnyConnection } from "../query/request";
 import {
 	type AnyTable,
@@ -124,6 +120,7 @@ const detached: AnyConnection = (() => {
 		liveOf: refuse("liveOf"),
 		transaction: refuse("transaction"),
 		withTransaction: refuse("withTransaction"),
+		runEffect: refuse("runEffect"),
 	};
 })();
 
@@ -276,29 +273,11 @@ export class EffectOrm<T extends AnyTable[] = AnyTable[]> {
 	> {
 		return Stream.unwrap(
 			Effect.gen(function* () {
-				const db = yield* Surreal;
 				const plan = yield* build(() => query.plan());
-				const decoder = decoderOf(
+				const live = yield* registerLive(
+					plan,
 					(raw): LiveValue<Q> => query.decodeValue(raw),
 				);
-				if (plan.managed !== undefined) {
-					const live = yield* db.live(plan.managed.resource, {
-						...plan.managed.fields,
-						decoder,
-					});
-					return live.events;
-				}
-				const [uuid] = yield* db.query(plan.query);
-				if (!(uuid instanceof Uuid)) {
-					return yield* Effect.fail(
-						plainOrmError(
-							`LIVE SELECT answered ${typeof uuid}, not the id of a live query`,
-						),
-					);
-				}
-				const live = yield* db.liveOf(LiveQueryId(uuid.toString()), {
-					decoder,
-				});
 				return live.events;
 			}),
 		);
@@ -324,20 +303,7 @@ export class EffectOrm<T extends AnyTable[] = AnyTable[]> {
  */
 export const storeChanges = <T>(
 	query: QueryStore<T>,
-): Stream.Stream<StoreSnapshot<T>> =>
-	Stream.callback<StoreSnapshot<T>>((queue) =>
-		Effect.acquireRelease(
-			Effect.sync(() => {
-				const publish = () => {
-					Queue.offerUnsafe(queue, query.getSnapshot());
-				};
-				const unsubscribe = query.subscribe(publish);
-				publish();
-				return unsubscribe;
-			}),
-			(unsubscribe) => Effect.sync(unsubscribe),
-		),
-	);
+): Stream.Stream<StoreSnapshot<T>> => query.changes;
 
 /** What a store needs of the client: live queries, and interactive transactions for its writes. */
 export type StoreCapability = Capability.Live | Capability.Transactions;
@@ -375,10 +341,10 @@ export const makeStore = <T extends AnyTable[]>(
 			return { store: createStore(promised, options), client };
 		}),
 		({ store, client }) =>
-			Effect.promise(async () => {
-				store.dispose();
-				await client.close();
-			}),
+			Effect.andThen(
+				Effect.sync(() => store.dispose()),
+				Effect.promise(() => client.close()),
+			),
 	).pipe(Effect.map(({ store }) => store));
 
 /**
