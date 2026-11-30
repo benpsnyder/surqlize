@@ -3,6 +3,7 @@ import { writeFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { Redacted, Schedule } from "effect";
 import {
+	type Capability,
 	Database,
 	isHttpUrl,
 	isWebSocketUrl,
@@ -202,7 +203,7 @@ function reasonOf(error: unknown): string {
  * The credentials go to `connect` rather than to a `signin` after it, so the
  * session is authenticated as it is made and a refused sign-in rejects here.
  */
-function open(config: CliConfig) {
+function open(config: CliConfig): Promise<Client> {
 	const options = {
 		timeout: CONNECT_TIMEOUT_MS,
 		namespace: Namespace(config.namespace),
@@ -219,15 +220,21 @@ function open(config: CliConfig) {
 			...options,
 			reconnect: Schedule.recurs(0),
 		});
-	if (isHttpUrl(url)) return SurrealClient.connect(url, options);
+	// An HTTP client has none of the capabilities a connection's type asks
+	// for, sessions and transactions among them. The migrator sends only
+	// `query`, which it has, so the CLI keeps taking an HTTP address.
+	if (isHttpUrl(url))
+		return SurrealClient.connect(url, options).then(
+			(client) => client as unknown as Client,
+		);
 
 	return Promise.reject(
 		new Error("the address must start with ws://, wss://, http:// or https://"),
 	);
 }
 
-/** A client the CLI opened. */
-type Client = Awaited<ReturnType<typeof open>>;
+/** A client the CLI opened: the type a WebSocket address gives. */
+type Client = SurrealClient<Capability.All>;
 
 /** The name of each definition, for reporting what a schema declares. */
 function names(definitions: Definition[]): string[] {
