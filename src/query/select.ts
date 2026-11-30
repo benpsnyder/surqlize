@@ -1,4 +1,4 @@
-import { escapeIdent, type RecordId, Table } from "surrealdb";
+import { escapeIdent, RecordId, Table } from "surrealdb";
 import { OrmError } from "../error.ts";
 import { ModelType } from "../schema/model-type.ts";
 import type { Orm } from "../schema/orm.ts";
@@ -720,9 +720,10 @@ export class SelectQuery<
 		ctx: DisplayContext,
 		bare: boolean,
 		hoisted: HoistedSort[],
+		thing: string,
 	): string {
 		this.assertHoistedSortAllowed(hoisted);
-		if (!this._entry) return this.displayUnprojected(hoisted);
+		if (!this._entry) return this.displayUnprojected(hoisted, thing);
 		const fields = this._entryFields;
 		if (!bare) return /* surql */ `VALUE ${this._entry[__display](ctx)}`;
 
@@ -762,17 +763,27 @@ export class SelectQuery<
 		}
 	}
 
-	/** The projection of a query with no return(): `*`, with any hoisted sort keys beside it. */
-	private displayUnprojected(hoisted: HoistedSort[]): string {
+	/**
+	 * The projection of a query with no return(): `*`, with any hoisted sort keys
+	 * beside it.
+	 *
+	 * A record selected by its id names that id again as `id`. SurrealDB 3.0.x
+	 * answers `SELECT * FROM user:ada` without the row's `id` when the record was
+	 * written earlier in the same transaction (a batch is one), though a select of
+	 * the whole table keeps it; on every other version the alias is the id the
+	 * row already has.
+	 */
+	private displayUnprojected(hoisted: HoistedSort[], thing: string): string {
 		if (this._groupBy !== undefined) {
 			throw new OrmError(
 				"groupBy() and groupAll() need a return() projection of aggregates: SurrealDB cannot group SELECT *",
 			);
 		}
-		if (hoisted.length === 0) return "*";
+		const all = this.subject instanceof RecordId ? `*, ${thing} AS id` : "*";
+		if (hoisted.length === 0) return all;
 		const sorts = hoisted.map((h) => `${h.sql} AS ${h.alias}`).join(", ");
 		const aliases = hoisted.map((h) => h.alias).join(", ");
-		return `*, ${sorts} OMIT ${aliases}`;
+		return `${all}, ${sorts} OMIT ${aliases}`;
 	}
 
 	/** The SPLIT and GROUP clauses, which come after WHERE and before ORDER BY. */
@@ -806,7 +817,12 @@ export class SelectQuery<
 		const hoisted: HoistedSort[] = [];
 		const orderBy = this.displayOrderBy(ctx, hoisted);
 
-		const predicates = this.displayProjection(ctx, grouped || split, hoisted);
+		const predicates = this.displayProjection(
+			ctx,
+			grouped || split,
+			hoisted,
+			thing,
+		);
 		let query = /* surql */ `SELECT ${predicates} FROM ${this._only ? "ONLY " : ""}${thing}`;
 
 		if (this._filter)
