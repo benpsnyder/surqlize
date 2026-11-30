@@ -54,7 +54,7 @@ alpha.1's `surqlize/effect` is a wrapper over a Promise core. In alpha.2 the cor
 
 - ⬜ Execution on the SDK's `Surreal` service: queries, batches and transactions are Effects in the core, and `surqlize/effect` is the core's own entry, not a wrapper. The Promise ORM runs them through a managed runtime and rejects with the same errors as before.
 - ⬜ Errors: each of surqlize's errors is a tagged error, and each operation's error channel names exactly what it can fail with.
-- ⬜ Live queries and the store: `Stream`s with a `Scope` in the core, and the store's state in a `SubscriptionRef`. The React, Solid, Svelte and Vue bindings stay on the facade, unchanged for their users.
+- ✅ Live queries and the store: `Stream`s with a `Scope` in the core, and the store's state in a `SubscriptionRef`. The React, Solid, Svelte and Vue bindings stay on the facade, unchanged for their users.
 - ⬜ Resources and time: retries are `Schedule`s; timeouts are the SDK's request deadline or `Effect.timeout`; an aborted signal interrupts. Nothing runs detached.
 - ✅ The migrator and the CLI as Effect programs.
 - ✅ Schema: each table's value types give an Effect Schema, which decodes results and checks writes, in place of the hand-written parser.
