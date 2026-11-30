@@ -65,10 +65,10 @@ npm install surqlize
   features degrade or are unavailable on older servers; for example, filtering
   or projecting a live query relies on query parameters that require **server ≥
   3.0** (`FETCH` requires ≥ 2.2.0).
-- **`surrealdb` JavaScript SDK ≥ 2.1.0 (2.x)** — declared as a peer
-  dependency, so install it alongside surqlize. (The SDK and the server are
-  versioned independently: the 2.x SDK is what connects to a 3.x server.)
-- **TypeScript 5 or 6** for full type inference.
+- **`surrealdb` JavaScript SDK 3.0 (`^3.0.0-alpha.2`)** and **`effect`
+  `^4.1.7`**, its peer — both declared as peer dependencies, so install them
+  alongside surqlize. (The SDK and the server are versioned independently.)
+- **TypeScript 5, 6 or 7** for full type inference.
 
 ### One copy of `surrealdb`
 
