@@ -135,7 +135,7 @@ export class CreateQuery<
 	}
 
 	content(
-		data: E extends ObjectType ? CreateInput<E> : E["infer"],
+		data: E extends ObjectType ? CreateInput<E, "accept"> : E["accept"],
 	): CreateQuery<O, C, T, E, Only, FullWrite, FE> {
 		return this.derive((next) => {
 			applyContent(next, data);
@@ -145,7 +145,7 @@ export class CreateQuery<
 	}
 
 	/** Merge fields into the record. Fields that are not merged are absent from the result. */
-	merge<const D extends Partial<WriteData<E>>>(
+	merge<const D extends Partial<WriteData<E, "accept">>>(
 		data: D,
 	): CreateQuery<O, C, T, E, Only, Written<W, "set", D>, FE> {
 		return this.derive((next) => {
@@ -178,7 +178,7 @@ export class CreateQuery<
 	}
 
 	/** Replace the record. REPLACE does not apply defaults, so only the given fields are known. */
-	replace<const D extends Partial<WriteData<E>>>(
+	replace<const D extends Partial<WriteData<E, "accept">>>(
 		data: D,
 	): CreateQuery<O, C, T, E, Only, Written<NoWrite, "replace", D>, FE> {
 		return this.derive((next) => {

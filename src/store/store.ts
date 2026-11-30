@@ -681,7 +681,7 @@ export class TableWriter<O extends Orm, Tb extends keyof O["tables"] & string> {
 	 * be used straight away, before the database has seen it.
 	 */
 	create(
-		data: CreateInput<Schema<O, Tb>>,
+		data: CreateInput<Schema<O, Tb>, "accept">,
 		options: { id?: RecordIdValue } = {},
 	): Write<Tb, RowOf<O, Tb>> {
 		return this.#write(

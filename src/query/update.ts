@@ -188,7 +188,7 @@ export class UpdateQuery<
 	}
 
 	/** Replace the record with the given fields, so the other fields are gone. */
-	content<const D extends Partial<WriteData<E>>>(
+	content<const D extends Partial<WriteData<E, "accept">>>(
 		data: D,
 	): UpdateQuery<O, C, T, E, Only, Written<NoWrite, "replace", D>, FE> {
 		return this.derive((next) => {
@@ -204,7 +204,7 @@ export class UpdateQuery<
 		>;
 	}
 
-	merge<const D extends Partial<WriteData<E>>>(
+	merge<const D extends Partial<WriteData<E, "accept">>>(
 		data: D,
 	): UpdateQuery<O, C, T, E, Only, Written<W, "set", D>, FE> {
 		return this.derive((next) => {
@@ -237,7 +237,7 @@ export class UpdateQuery<
 	}
 
 	/** Replace the record. The other fields of the record are gone. */
-	replace<const D extends Partial<WriteData<E>>>(
+	replace<const D extends Partial<WriteData<E, "accept">>>(
 		data: D,
 	): UpdateQuery<O, C, T, E, Only, Written<NoWrite, "replace", D>, FE> {
 		return this.derive((next) => {

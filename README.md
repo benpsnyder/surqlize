@@ -870,6 +870,8 @@ Only `.content()` requires the full record on `CREATE`: its input type is the ta
 
 Use `.content()` when you want the compiler to enforce required fields. With [runtime validation](#runtime-validation) enabled, `.content()` is checked as a full record, `.set()` field by field, and `.patch()` is not checked.
 
+Each of them takes an array, a tuple or a set that is `readonly`, at any depth, so data declared `as const` or typed as deeply readonly is written as it is. What a read gives, and what `parse()` returns, keep their mutable arrays and sets.
+
 #### What a partial write returns
 
 A write that does not supply the whole record still succeeds, and returns only the fields it knows are present. The record is stored as written, so a required field left unset stays unset, and the query does not throw after the write has committed. With [runtime validation](#runtime-validation) on (`validated()`), a new record must still supply its required fields, and the write is rejected before it is sent. The result type follows what was written:
@@ -1322,7 +1324,7 @@ const db = orm(surreal, fromStore(store));
 const person = fromTable(PersonTable).withFetch("manager");
 ```
 
-A generated field keeps its Effect Schema: a string its checks, a literal union its members, a record id its table and brand. A field with a `DEFAULT` may be left out of `.content()`, and one set by `VALUE` or `COMPUTED` is read-only. Tables from a module are queried with surqlize, never migrated by it: SurrealKit applies the schema, so do not pass them to `migrate()`, `defineSchema()` or `generateSchema()`.
+A generated field keeps its Effect Schema: a string its checks, a literal union its members, a record id its table and brand. A field with a `DEFAULT` may be left out of `.content()`, and one set by `VALUE` or `COMPUTED` is read-only. The module's own create input (`PersonCreate`), deeply readonly as generated, passes to `.content()` as it is. Tables from a module are queried with surqlize, never migrated by it: SurrealKit applies the schema, so do not pass them to `migrate()`, `defineSchema()` or `generateSchema()`.
 
 On the Effect API, `layer(surreal)` adds effect-surrealkit's `SurrealClient` to the SDK's layer, so both libraries run on one connection and session. Inside `db.transaction(body)`, the handle the body is given runs both: a surqlize query with `db.execute(query, tx)`, an effect-surrealkit statement with `tx.execute(statement, input)`. They commit together, or are cancelled together when either fails:
 

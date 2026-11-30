@@ -199,8 +199,8 @@ export class RelateQuery<
 
 	content(
 		data: E extends ObjectType
-			? Omit<CreateInput<E>, "in" | "out">
-			: E["infer"],
+			? Omit<CreateInput<E, "accept">, "in" | "out">
+			: E["accept"],
 	): RelateQuery<O, C, Edge, E, Only, FullWrite, Mode, FE> {
 		return this.derive((next) => {
 			applyContent(next, data);
@@ -209,7 +209,7 @@ export class RelateQuery<
 		}) as unknown as RelateQuery<O, C, Edge, E, Only, FullWrite, Mode, FE>;
 	}
 
-	merge<const D extends Partial<WriteData<E>>>(
+	merge<const D extends Partial<WriteData<E, "accept">>>(
 		data: D,
 	): RelateQuery<O, C, Edge, E, Only, Written<W, "set", D>, Mode, FE> {
 		return this.derive((next) => {
@@ -253,7 +253,7 @@ export class RelateQuery<
 	}
 
 	/** Replace the edge's data. REPLACE does not apply defaults, so only the given fields are known. */
-	replace<const D extends Partial<WriteData<E>>>(
+	replace<const D extends Partial<WriteData<E, "accept">>>(
 		data: D,
 	): RelateQuery<
 		O,

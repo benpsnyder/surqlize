@@ -22,6 +22,8 @@ import {
 	DocTable,
 	store as example,
 	type Person,
+	type PersonContent,
+	type PersonCreate,
 	type PersonId,
 	PersonTable,
 	type TeamId,
@@ -95,6 +97,35 @@ describe("a generated table as a surqlize table", () => {
 		docs.create("doc").content({ body: "b", title: "t" });
 		const doc: Pick<Doc, "status"> = { status: "open" };
 		expect(doc.status).toBe("open");
+	});
+
+	test("a generated create input passes to .content() as it is", () => {
+		// The module's inputs are deeply readonly: `phones` is a readonly array
+		// of readonly objects, and `tags` a `ReadonlySet`.
+		const db = orm(client, fromStore(example));
+		const input: PersonCreate = {
+			name: "Ada",
+			email: "ada@example.com",
+			bio: null,
+			address: { city: "London" },
+			score: 50,
+			phones: [{ kind: "home" }],
+			tags: new Set(["a"]),
+		};
+		const created = db.create("person").content(input);
+		expect(created.toString()).toContain("CONTENT");
+		db.upsert("person").content(input);
+		db.update("person").content({} as PersonContent);
+
+		// What no write may set is still refused.
+		// @ts-expect-error `display` is computed
+		db.create("person").content({ ...input, display: 1 });
+		// @ts-expect-error `touched_at` is excluded from every write
+		db.create("person").content({ ...input, touched_at: {} as DateTime });
+		// @ts-expect-error `id` is the create's argument, not data
+		db.create("person").content({ ...input, id: {} as PersonId });
+		// @ts-expect-error a phone's kind is one of the module's literals
+		db.create("person").content({ ...input, phones: [{ kind: "fax" }] });
 	});
 
 	test("a field keeps its literal type, its brand and the SDK's classes", () => {
