@@ -1,6 +1,6 @@
 # surqlize 1.0 roadmap
 
-Each alpha is one commit on `v1-effect`, squash-merged from a pull request in this fork, and tagged `v1-effect-alpha.N`. alpha.0 was the setup: surqlize on the surrealdb 3.0 client. alpha.1 makes it usable and adoptable. alpha.2 composes it with surrealkit.
+Each alpha is one commit on `v1-effect`, squash-merged from a pull request in this fork, and tagged `v1-effect-alpha.N`. alpha.0 was the setup: surqlize on the surrealdb 3.0 client. alpha.1 makes it usable and adoptable. alpha.2 puts Effect at its heart. alpha.3 composes it with surrealkit.
 
 ✅ done · 🟡 in part · ⬜ to do
 
@@ -48,7 +48,20 @@ Done when a fresh Bun project and a fresh pnpm workspace each install alpha.1 an
   - a namespace and database given to `connect` must already exist;
   - a reconnect message is logged on the first connection.
 
-## 1.0.0-alpha.2: composing with surrealkit
+## 1.0.0-alpha.2: Effect at the heart
+
+alpha.1's `surqlize/effect` is a wrapper over a Promise core. In alpha.2 the core becomes Effect, and the Promise API becomes a facade over it, the way the SDK's `surrealdb/promise` sits over `surrealdb`. The public Promise API and its behaviour stay as they are, so code written against alpha.0 or alpha.1 keeps working.
+
+- ⬜ Execution on the SDK's `Surreal` service: queries, batches and transactions are Effects in the core, and `surqlize/effect` is the core's own entry, not a wrapper. The Promise ORM runs them through a managed runtime and rejects with the same errors as before.
+- ⬜ Errors: each of surqlize's errors is a tagged error, and each operation's error channel names exactly what it can fail with.
+- ⬜ Live queries and the store: `Stream`s with a `Scope` in the core, and the store's state in a `SubscriptionRef`. The React, Solid, Svelte and Vue bindings stay on the facade, unchanged for their users.
+- ⬜ Resources and time: retries are `Schedule`s; timeouts are the SDK's request deadline or `Effect.timeout`; an aborted signal interrupts. Nothing runs detached.
+- ⬜ The migrator and the CLI as Effect programs.
+- ⬜ Schema: each table's value types give an Effect Schema, which decodes results and checks writes, in place of the hand-written parser.
+
+Done when no `async`, `await` or `new Promise` remains outside the Promise facade and the framework bindings, and every test passes through both entries.
+
+## 1.0.0-alpha.3: composing with surrealkit
 
 It depends on `effect-surrealkit` running on the surrealdb 3.0 SDK. That means:
 - its client and test kit on the 3.0 client and `NodeEngine.layer`;
@@ -57,7 +70,7 @@ It depends on `effect-surrealkit` running on the surrealdb 3.0 SDK. That means:
 
 The steps here:
 - ⬜ One source of truth for the schema: decide, and record, whether surrealkit's generated schema becomes surqlize's tables, or surqlize reads surrealkit's descriptors.
-- ⬜ surrealkit's statements and surqlize's queries in one transaction.
+- ⬜ surrealkit's statements and surqlize's queries in one transaction, composed as layers in the Effect core.
 
 ## Later
 
