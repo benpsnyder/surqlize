@@ -42,7 +42,7 @@ This branch is an alpha of surqlize 1.0. It is a proposal on a fork, not a Surre
 
 What changed for you, coming from surqlize on `surrealdb` 2.x (each change, with a before and after, is in [`MIGRATING.md`](MIGRATING.md)):
 
-- **The client.** `orm()` takes the `SurrealClient` that `SurrealClient.connect()` from `surrealdb/promise` gives over WebSocket, or a session from its `newSession()` or a session's `fork()`, where it took a 2.x `Surreal` or `SurrealSession`.
+- **The client.** `orm()` takes the `SurrealClient` that `SurrealClient.connect()` from `surrealdb/promise` gives over WebSocket or [on the embedded engine](#on-the-embedded-engine), or a session from its `newSession()` or a session's `fork()`, where it took a 2.x `Surreal` or `SurrealSession`.
 - **Results typed by a decoder.** surqlize's queries are typed as before, but a call you make on the client itself answers `unknown` unless you give it a `decoder`, and any `t.*` type is one.
 - **The error names.** The SDK's errors now carry a `Surreal` prefix, such as `SurrealUnsuccessfulApiError`, `SurrealTimeoutError` and `SurrealNotFoundError`, and `isRetryableConflict` is now `isTransactionConflict`.
 
@@ -197,6 +197,40 @@ type Result = t.infer<typeof query>;
 ```
 
 `SurrealClient.connect()` resolves once the connection is open and signed in. The address is typed by its scheme, so a URL read from configuration goes through the SDK's `isWebSocketUrl()` first. Close the client with `surreal.close()`, or declare it with `await using`. The examples below call this client `surreal`, and an ORM over it `db`.
+
+### On the embedded engine
+
+`@surrealdb/node` runs SurrealDB inside your process, in Node.js 22.19 or later, Bun or Deno, with no server. In the 3.0 client an engine is a transport layer: put `Surreal.layer` on `NodeEngine.layer({ storage })` and connect that layer. `@surrealdb/node-native` is the engine itself; 4.0.1 embeds SurrealDB 4.0.1, and installs its platform's build with no build step.
+
+```bash
+bun add @surrealdb/node@github:benpsnyder/surrealdb.js#surrealdb-node-4.0.0-d337d2dd559b @surrealdb/node-native@4.0.1
+```
+
+```typescript
+import { NodeEngine } from "@surrealdb/node";
+import { Layer } from "effect";
+import { Database, Namespace, Surreal } from "surrealdb";
+import { SurrealClient } from "surrealdb/promise";
+import { orm, t, table } from "surqlize";
+
+const user = table("user", { name: t.string(), age: t.number() });
+
+// In memory, or on disk: "surrealkv://path/to/data" or "rocksdb://path/to/data"
+const surreal = await SurrealClient.connect(
+  Surreal.layer({
+    namespace: Namespace("app"),
+    database: Database("main"),
+  }).pipe(Layer.provideMerge(NodeEngine.layer({ storage: "memory" }))),
+);
+
+const db = orm(surreal, user);
+await db.create("user", "ada").set({ name: "Ada", age: 36 });
+const adults = await db.select("user").where((user) => user.age.gte(18));
+
+await surreal.close();
+```
+
+An engine has no users, so the client signs in as no one and may do anything. It has live queries, sessions and transactions, and no HTTP endpoints, so [`db.api()`](#custom-functions-and-api-endpoints) has nothing to call. Each engine in memory is a database of its own. Closing the client closes the engine, and a directory it stored in can then be opened again. Three behaviours of SurrealDB 4.0 are not handled yet: a migration that changes a field of a `SCHEMAFULL` table with rows needs `MIGRATE EXISTING ROWS`, `.split()` on a field the projection renames is refused, and split rows ordered through a hoisted alias come back in another order.
 
 ## Schema definition
 
@@ -2836,6 +2870,7 @@ bun run examples/demo.ts
 bun run test:unit          # Unit tests
 bun run test:readme        # Type-check the TypeScript examples in this README
 bun run test:integration   # Integration tests (requires SurrealDB)
+bun run test:engine        # Integration tests on the embedded engine, no server
 bun run type-check         # TypeScript type checking
 bun run bench              # Query construction benchmarks
 
@@ -2849,6 +2884,13 @@ bun run qau  # Auto-fix with unsafe changes
 A block marked `typescript illustrative` is a fragment and is not compiled. A block
 marked `typescript known-bug` must fail to compile: once it compiles, the test fails
 so that the marker is removed.
+
+`test:integration` runs against the server at `SURREAL_URL` (default
+`ws://localhost:8000`, signed in as `root`/`root`). `test:engine` runs the same
+suite with `SURQLIZE_TARGET=engine`: each test's client is a fresh embedded
+engine in memory. A test that needs what an engine lacks (an address to drop
+the connection at, a second connection to the same database, a network sign-in,
+or a server for the CLI) is skipped there, and its name says why.
 
 ## Contributing
 

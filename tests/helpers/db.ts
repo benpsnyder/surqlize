@@ -1,8 +1,11 @@
-import { Redacted } from "effect";
+import { NodeEngine } from "@surrealdb/node";
+import { Layer, Redacted } from "effect";
 import {
+	type Capability,
 	Database,
 	isWebSocketUrl,
 	Namespace,
+	Surreal,
 	type WebSocketUrl,
 } from "surrealdb";
 import { SurrealClient } from "surrealdb/promise";
@@ -10,8 +13,37 @@ import { edge, orm, t, table } from "../../src";
 
 export type TestDb = Awaited<ReturnType<typeof setupTestDb>>;
 
-/** A client connected to the test server, as `SurrealClient.connect` gives it. */
-export type TestSurreal = Awaited<ReturnType<typeof connectSurreal>>;
+/**
+ * What the integration suite runs against, from `SURQLIZE_TARGET`:
+ * `websocket` (the default), a server at `SURREAL_URL`; or `engine`, the
+ * embedded engine of `@surrealdb/node` in memory, with no server.
+ */
+export type TestTarget = "websocket" | "engine";
+
+export const testTarget: TestTarget = (() => {
+	const target = process.env.SURQLIZE_TARGET || "websocket";
+	if (target !== "websocket" && target !== "engine") {
+		throw new Error(
+			`SURQLIZE_TARGET must be "websocket" or "engine": ${target}`,
+		);
+	}
+	return target;
+})();
+
+/**
+ * Whether the suite runs on the embedded engine. Each in-memory engine is a
+ * database of its own, with no root user, no HTTP endpoints and no address:
+ * a test that needs one of those is skipped on it, with the reason in its
+ * name.
+ */
+export const onEngine = testTarget === "engine";
+
+/**
+ * A client of the test target, as `SurrealClient.connect` gives it. Typed as
+ * the WebSocket client, which has every capability; the engine's client lacks
+ * `Capability.Endpoints`, and the tests that need it are skipped there.
+ */
+export type TestSurreal = SurrealClient<Capability.All>;
 
 /** The test server's address, `SURREAL_URL` or `ws://localhost:8000`. */
 export function surrealUrl(): WebSocketUrl {
@@ -29,13 +61,42 @@ export const rootCredentials = () => ({
 });
 
 /**
- * Connect to the test server (or to `url`, such as a proxy's) as the root
- * user, and select `namespace` and `database` when they are given. The client
- * signs in again by itself after a reconnect.
+ * A client of a fresh embedded engine in memory, with `namespace` and
+ * `database` selected when they are given. An engine has no users: the client
+ * has every right without signing in.
  */
-export function connectSurreal(
-	options: { url?: WebSocketUrl; namespace?: string; database?: string } = {},
+export function connectEngine(
+	options: { namespace?: string; database?: string } = {},
 ) {
+	return SurrealClient.connect(
+		Surreal.layer({
+			...(options.namespace !== undefined && {
+				namespace: Namespace(options.namespace),
+			}),
+			...(options.database !== undefined && {
+				database: Database(options.database),
+			}),
+		}).pipe(Layer.provideMerge(NodeEngine.layer({ storage: "memory" }))),
+	);
+}
+
+/**
+ * Connect to the test target, and select `namespace` and `database` when they
+ * are given. On a server (or at `url`, such as a proxy's) the client signs in
+ * as the root user, and again by itself after a reconnect. On the engine it
+ * is a fresh database of its own, which a second call does not share; `url`
+ * has no meaning there and is refused.
+ */
+export async function connectSurreal(
+	options: { url?: WebSocketUrl; namespace?: string; database?: string } = {},
+): Promise<TestSurreal> {
+	if (onEngine) {
+		if (options.url !== undefined) {
+			throw new Error("The embedded engine has no address to connect to");
+		}
+		// The engine's client lacks `Capability.Endpoints` only (`TestSurreal`).
+		return (await connectEngine(options)) as unknown as TestSurreal;
+	}
 	return SurrealClient.connect(options.url ?? surrealUrl(), {
 		auth: rootCredentials,
 		...(options.namespace !== undefined && {
