@@ -74,6 +74,7 @@ The steps here:
 
 ## Later
 
+- ⬜ SurrealDB 3.0.x: inside a batch or transaction, a record selected by its id right after it was written there comes back without its `id`; whole-table selects keep it. Document it, or work around it in the renderer, as 3.0.x users still need.
 - ⬜ The open work upstream: model helpers, `.withFetch()`, computed fields in migrations, record JWT access and the migrator fixes, brought onto `v1-effect` as each lands.
 
 ## Building alpha.1
