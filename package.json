@@ -59,6 +59,8 @@
 	"license": "Apache-2.0",
 	"devDependencies": {
 		"@biomejs/biome": "^2.3.15",
+		"@surrealdb/node": "github:benpsnyder/surrealdb.js#surrealdb-node-4.0.0-d337d2dd559b",
+		"@surrealdb/node-native": "4.0.1",
 		"@types/bun": "latest",
 		"@types/react": "^19.0.0",
 		"@types/react-dom": "^19.0.0",
