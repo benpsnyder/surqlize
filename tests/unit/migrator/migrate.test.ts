@@ -39,6 +39,12 @@ function session(replies: Record<string, unknown> = {}) {
 				if (sql.includes(match)) return reply;
 			}
 
+			// CREATE answers the records it made, as the server does
+			if (sql.startsWith("CREATE")) {
+				const migration = options?.bindings?.migration as object;
+				return [[{ id: "surqlize_migrations:new", ...migration }]];
+			}
+
 			// INFO FOR DB and INFO FOR TABLE both come back as a single result
 			return [{}];
 		},

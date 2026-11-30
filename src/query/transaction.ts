@@ -84,6 +84,13 @@ export class Transaction<T extends AnyTable[] = AnyTable[]> extends Orm<T> {
 		);
 	}
 
+	/** Not available inside a transaction: transactions cannot be nested. */
+	override transaction(): never {
+		throw new OrmError(
+			"transaction() cannot be used inside a transaction: transactions cannot be nested.",
+		);
+	}
+
 	/**
 	 * Commit this transaction to the datastore, applying all changes.
 	 */

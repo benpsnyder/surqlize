@@ -7,8 +7,9 @@ import {
 	addSignal,
 	type RequestOptions,
 	type RetryValue,
-	type SurrealConnection,
+	type SurrealHandle,
 	sendWith,
+	sessionOf,
 	withSdkDiagnosis,
 } from "./request.ts";
 
@@ -32,7 +33,7 @@ export type BatchResult<Q extends Query<any, any>[]> = {
 // biome-ignore lint/suspicious/noExplicitAny: required for generic constraint flexibility
 export class BatchQuery<Q extends Query<any, any>[]> {
 	constructor(
-		private readonly surreal: SurrealConnection,
+		private readonly surreal: SurrealHandle,
 		private readonly queries: Q,
 		private readonly options: RequestOptions = {},
 	) {}
@@ -101,7 +102,7 @@ export class BatchQuery<Q extends Query<any, any>[]> {
 		for (const q of this.queries) q.assertInput();
 		const ctx = displayContext();
 		const statements = this.statements(ctx);
-		const connection = this.surreal;
+		const connection = sessionOf(this.surreal, "batch()");
 		// The SDK wraps the statements in BEGIN/COMMIT itself and resolves to one
 		// result per statement — and each query here is exactly one statement. An
 		// empty batch sends nothing.

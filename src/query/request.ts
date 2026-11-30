@@ -36,7 +36,7 @@ export function sessionOf(
 	handle: SurrealHandle,
 	what: string,
 ): SurrealConnection {
-	if ("withTransaction" in handle && "live" in handle) return handle;
+	if ("withTransaction" in handle) return handle;
 	throw new OrmError(
 		`${what} cannot be used inside a transaction. Run it on the ORM instead.`,
 	);

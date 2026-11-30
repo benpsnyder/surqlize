@@ -681,11 +681,7 @@ export class Orm<T extends AnyTable[] = AnyTable[]> {
 	 */
 	// biome-ignore lint/suspicious/noExplicitAny: required for generic constraint flexibility
 	batch<Q extends Query<any, any>[]>(...queries: Q): BatchQuery<Q> {
-		return new BatchQuery(
-			sessionOf(this.surreal, "batch()"),
-			queries,
-			this.request,
-		);
+		return new BatchQuery(this.surreal, queries, this.request);
 	}
 
 	/**
