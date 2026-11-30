@@ -43,7 +43,7 @@ Done when a fresh Bun project and a fresh pnpm workspace each install alpha.1 an
 ### 5. Left from alpha.0
 
 - ⬜ `AnyConnection` takes `any` as its type argument, because the SDK's `S` is invariant. Find a sound form with the SDK.
-- ⬜ A `requestTimeout()` that runs out is a `DOMException` `TimeoutError`, with the SDK's error as its `cause`. Document it.
+- ✅ A `requestTimeout()` that runs out is a `DOMException` `TimeoutError`, with the SDK's error as its `cause`. Document it.
 - ⬜ Follow the SDK's alpha.3 for two client findings:
   - a namespace and database given to `connect` must already exist;
   - a reconnect message is logged on the first connection.

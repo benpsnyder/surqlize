@@ -133,6 +133,11 @@ export type RetryValue = boolean | RetryOptions;
  */
 export type RequestOptions = {
 	readonly signals?: readonly AbortSignal[];
+	/**
+	 * How long to wait, in milliseconds, where `0` waits without limit. A call
+	 * that runs out rejects with a `DOMException` named `TimeoutError`, whose
+	 * `cause` is the SDK's `SurrealTimeoutError`.
+	 */
 	readonly requestTimeout?: number;
 	readonly retry?: RetryValue;
 };

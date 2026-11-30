@@ -2140,7 +2140,7 @@ Every query, and every [batch](#batch), can be configured with how long and how 
 // Stop waiting when the signal aborts: the promise rejects with its reason
 await db.select("report").signal(AbortSignal.timeout(2_000));
 
-// Give up with a SurrealTimeoutError after 5s (0 waits without limit)
+// Give up with a TimeoutError after 5s (0 waits without limit)
 await db.select("report").requestTimeout(5_000);
 
 // Re-send the query if it fails because of a transaction conflict
@@ -2148,6 +2148,21 @@ await db.update("counter", "visits").set({ n: { "+=": 1 } }).retry();
 ```
 
 Like the other builder methods, they return a new query and leave the original untouched, and signals combine: calling `.signal()` twice abandons the query when either aborts.
+
+A query or batch that runs out of its `.requestTimeout()` rejects with a `DOMException` named `TimeoutError`, as one bounded by `AbortSignal.timeout()` does. Its `cause` is the SDK's `SurrealTimeoutError`, whose `sent` says whether the request had reached the server. A timeout of the connection's own limit, which `.requestTimeout()` did not set, rejects with the SDK's `SurrealTimeoutError` itself.
+
+```typescript
+import { SurrealTimeoutError } from "surrealdb";
+
+try {
+  await db.select("report").requestTimeout(5_000);
+} catch (error) {
+  if (error instanceof DOMException && error.name === "TimeoutError") {
+    const sent = error.cause instanceof SurrealTimeoutError && error.cause.sent;
+    // `sent`: the server may still run the query
+  }
+}
+```
 
 > **Aborting means "stop waiting", and nothing more.** The server is not told, and may carry on. A write that was already sent may or may not have been applied. This holds for `.signal()` and for `.requestTimeout()`, which is not the same thing as the `TIMEOUT` clause above.
 

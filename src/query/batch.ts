@@ -81,6 +81,9 @@ export class BatchQuery<Q extends Query<any, any>[]> {
 	 * within `milliseconds` (per attempt, when retrying), overriding the
 	 * connection's `requestTimeout`. Pass `0` to wait without limit. As for
 	 * {@link BatchQuery.signal}, the batch may or may not have been committed.
+	 *
+	 * The batch then rejects with a `DOMException` named `TimeoutError`, whose
+	 * `cause` is the SDK's `SurrealTimeoutError`, as a query does.
 	 */
 	requestTimeout(milliseconds: number): BatchQuery<Q> {
 		return this.withOptions({ ...this.options, requestTimeout: milliseconds });

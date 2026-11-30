@@ -152,6 +152,11 @@ export abstract class Query<
 	 * within `milliseconds`, overriding the connection's `requestTimeout`. Pass
 	 * `0` to wait without limit.
 	 *
+	 * The query then rejects with a `DOMException` named `TimeoutError`, as one
+	 * bounded by `AbortSignal.timeout()` does. Its `cause` is the SDK's
+	 * `SurrealTimeoutError`, whose `sent` says whether the request had reached
+	 * the server.
+	 *
 	 * This is a limit on the *client*. It is not the `TIMEOUT` clause that
 	 * `.timeout()` adds to the statement and the server enforces. The server is
 	 * not told the client has given up, so a write that timed out may or may not
