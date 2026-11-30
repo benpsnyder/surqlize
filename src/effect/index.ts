@@ -45,7 +45,7 @@ import { OrmError, ValidationError } from "../error";
 import { decoderOf, type Query } from "../query/abstract";
 import { BatchQuery, type BatchResult } from "../query/batch";
 import type { LiveQuery } from "../query/live";
-import type { SurrealHandle } from "../query/request";
+import type { AnyConnection } from "../query/request";
 import {
 	type AnyTable,
 	type MappedTables,
@@ -154,20 +154,26 @@ const executeOn = <Q extends AnyQuery, R>(
  * send through it: an awaited builder rejects with an {@link OrmError} that
  * says how to run it.
  */
-const detached: SurrealHandle = new Proxy(Object.create(null), {
-	get(_target, key) {
-		if (key === "then" || typeof key === "symbol") return undefined;
-		return () => {
-			throw new OrmError(
-				`A query of surqlize/effect is not awaited: run it with db.execute(query), or a live query with db.changes(query) (it called ${String(key)}).`,
-			);
-		};
-	},
+const detached: AnyConnection = (() => {
+	const refuse = (call: string) => (): never => {
+		throw new OrmError(
+			`A query of surqlize/effect is not awaited: run it with db.execute(query), or a live query with db.changes(query) (it called ${call}).`,
+		);
+	};
 	// It stands for a session, so that a live query or a batch reaches the
 	// refusal above, and not the one for a transaction's handle. It has no
 	// status, so a store made over it watches no connection.
-	has: (_target, key) => key === "withTransaction",
-});
+	return {
+		query: refuse("query"),
+		run: refuse("run"),
+		execute: refuse("execute"),
+		api: refuse("api"),
+		live: refuse("live"),
+		liveOf: refuse("liveOf"),
+		transaction: refuse("transaction"),
+		withTransaction: refuse("withTransaction"),
+	};
+})();
 
 /**
  * The bound of a transaction's region in the SDK: a body's need for its own
