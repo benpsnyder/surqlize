@@ -32,6 +32,13 @@ import {
 	type TableDdl,
 	type TablePermissions,
 } from "./ddl/table-ddl";
+import {
+	createModelClass,
+	hydrateModelRow,
+	type ModelBaseConstructor,
+	type ModelConstructor,
+	usesModelBase,
+} from "./model";
 import { ModelType } from "./model-type";
 import type { Orm } from "./orm";
 
@@ -92,6 +99,67 @@ type WithId<Tb extends string, Fd extends TableFields> = "id" extends keyof Fd
 	? Fd
 	: Fd & { id: RecordType<Tb> };
 
+/**
+ * The relation paths a table fetches by default, set by
+ * {@link TableSchema.withFetch}: a field, or a dotted path rooted at one
+ * (`"author"`, `"author.organization"`). Only the head is checked against the
+ * table's fields; SurrealDB checks the rest when the query runs.
+ */
+export type TableFetchPaths<Fd extends TableFields> =
+	| (keyof Fd & string)
+	| `${keyof Fd & string}.${string}`;
+
+/**
+ * The type-level mark of {@link TableSchema.withFetch}: the paths, as the keys
+ * of an object so that a second call adds to the first.
+ */
+export type FetchMark<P extends string> = {
+	readonly "~fetch": { readonly [K in P]: true };
+};
+
+/** The paths a table fetches by default, or `never` for a table that fetches none. */
+export type DefaultFetchOf<S> = S extends {
+	readonly "~fetch": infer M;
+}
+	? keyof M & string
+	: never;
+
+/**
+ * The type-level mark of a table bound to a class, by {@link TableSchema.attach}
+ * or `table(tb, fields, Class)`: the class, for `db.model(tb)` to bind.
+ */
+export type ModelMark<C> = { readonly "~model": C };
+
+/** The class bound to a table, or `never` for a table bound to none. */
+export type AttachedModelOf<S> = S extends { readonly "~model": infer C }
+	? C
+	: never;
+
+/** The names a class from `table.model()` keeps for its helpers. */
+const MODEL_HELPER_FIELDS = ["$orm", "select", "update", "delete"] as const;
+
+type ReservedDataKeys<Fd> = Extract<
+	keyof Fd,
+	(typeof MODEL_HELPER_FIELDS)[number]
+>;
+
+/** A table's schema as a class from `table.model()` sees it: no class bound yet. */
+type UnboundTable<Tb extends string, Fd extends TableFields> = TableSchema<
+	Tb,
+	Fd,
+	unknown
+>;
+
+/** The fetch mark of `S`, to carry it onto a table derived from `S`. */
+type CarryFetch<S> = S extends { readonly "~fetch": infer M }
+	? { readonly "~fetch": M }
+	: unknown;
+
+/** The model mark of `S`, to carry it onto a table derived from `S`. */
+type CarryModel<S> = S extends { readonly "~model": infer C }
+	? ModelMark<C>
+	: unknown;
+
 type GetSchemaType<
 	Tb extends string,
 	Fd extends TableFields,
@@ -125,16 +193,63 @@ export class TableSchema<
 	constructor(
 		public readonly tb: Tb,
 		public readonly _fields: Fd,
-		public readonly model?: ModelClass,
+		private readonly _modelClass?: ModelClass,
 		private readonly _computed: Readonly<
 			Record<string, ComputedDefinition>
 		> = {},
 	) {
-		if (model) registerModelClass(model);
+		if (_modelClass) registerModelClass(_modelClass);
+	}
+
+	/**
+	 * The class bound to the table, by `table(tb, fields, Class)` or
+	 * {@link attach}, if any. Rows read from the table are its instances.
+	 */
+	get attachedModel(): ModelClass | undefined {
+		return this._modelClass;
 	}
 
 	/** Schema metadata used to generate `DEFINE TABLE`. */
 	readonly ddl: Readonly<TableDdl> = {};
+
+	/** The relation paths a select on this table fetches by default; see {@link withFetch}. */
+	readonly defaultFetch: readonly string[] = [];
+
+	/**
+	 * Fetch these relations with every select on this table: a select returns the
+	 * records they reach in place of their ids, and its result type says so, as
+	 * if `.fetch(...paths)` were called on it. A nested path (`"author.org"`)
+	 * fetches each record along it. Writes keep taking record ids.
+	 *
+	 * A live query on the table fetches them too. A write returns its links as
+	 * ids: SurrealDB 3 has no `FETCH` on `CREATE` or `UPDATE`.
+	 *
+	 * A query adds to them with `.fetch()` and drops them with `.withoutFetch()`.
+	 * A `.where()` sees the stored record, with its links as ids, because
+	 * SurrealDB filters before it fetches.
+	 *
+	 * @example
+	 * ```ts
+	 * const comment = table("comment", {
+	 *   content: t.string(),
+	 *   author: t.record("user"),
+	 * }).withFetch("author");
+	 *
+	 * const comments = await db.select("comment"); // each `author` is a user
+	 * ```
+	 */
+	withFetch<const P extends TableFetchPaths<Fd>>(
+		...paths: P[]
+	): this & FetchMark<P> {
+		const next = Object.assign(
+			Object.create(Object.getPrototypeOf(this)),
+			this,
+		) as this & FetchMark<P>;
+		(next as { defaultFetch: readonly string[] }).defaultFetch = [
+			...new Set([...this.defaultFetch, ...paths]),
+		];
+		return next;
+	}
 
 	/**
 	 * Add a computed field: a read-only field whose value SurrealDB derives from
@@ -177,7 +292,18 @@ export class TableSchema<
 		name: N extends "id" | keyof Fd ? never : N,
 		type: T,
 		expression: ComputedExpression<Tb, Fd, T> | SurqlExpression,
-	): TableSchema<Tb, Fd & { [K in N]: Computed<T> }, I> {
+	): TableSchema<Tb, Fd & { [K in N]: Computed<T> }, I> &
+		CarryFetch<this> &
+		CarryModel<this> {
+		if (
+			this._modelClass &&
+			usesModelBase(this._modelClass) &&
+			(MODEL_HELPER_FIELDS as readonly string[]).includes(name)
+		) {
+			throw new OrmError(
+				`Field "${name}" is reserved for model helpers on table "${this.tb}"`,
+			);
+		}
 		if (name === "id" || name in this._fields || name in this._computed) {
 			throw new OrmError(
 				`Field "${name}" is already defined on table "${this.tb}"`,
@@ -189,15 +315,20 @@ export class TableSchema<
 			{ ...this._fields, [name]: type } as unknown as Fd & {
 				[K in N]: Computed<T>;
 			},
-			this.model,
+			this._modelClass,
 			{
 				...this._computed,
 				[name]: { type, expression } as ComputedDefinition,
 			},
 		);
-		// A computed field changes the fields, not the table's own definition.
+		// A computed field changes the fields, not the table's own definition,
+		// nor what it fetches.
 		(next as { ddl: TableDdl }).ddl = this.ddl;
-		return next;
+		(next as { defaultFetch: readonly string[] }).defaultFetch =
+			this.defaultFetch;
+		return next as TableSchema<Tb, Fd & { [K in N]: Computed<T> }, I> &
+			CarryFetch<this> &
+			CarryModel<this>;
 	}
 
 	/** The names of this table's computed fields. */
@@ -279,11 +410,76 @@ export class TableSchema<
 
 	get schema(): GetSchemaType<Tb, Fd, I> {
 		if (!this._schemaCache) {
-			this._schemaCache = (this.model
-				? new ModelType(this.fields, this.model)
+			this._schemaCache = (this._modelClass
+				? new ModelType(
+						this.fields,
+						this._modelClass,
+						this.tb,
+						usesModelBase(this._modelClass),
+					)
 				: t.object(this.fields)) as unknown as GetSchemaType<Tb, Fd, I>;
 		}
 		return this._schemaCache;
+	}
+
+	/**
+	 * A base class for a model of this table. Extend it with the model's own
+	 * methods and statics and bind the subclass with {@link attach}. Its
+	 * instances read through an ORM can `select()`, `update()` and `delete()`
+	 * themselves and reach the ORM as `$orm`; `db.model(tb)` gives the class with
+	 * its static queries bound to that ORM.
+	 *
+	 * @example
+	 * ```ts
+	 * const user = table("user", { name: t.string() });
+	 * class User extends user.model() {
+	 *   rename(name: string) {
+	 *     return this.update().set({ name });
+	 *   }
+	 * }
+	 * const db = orm(surreal, user.attach(User));
+	 * const Users = db.model("user");
+	 * const [ada] = await Users.select().where({ name: "Ada" });
+	 * await ada?.rename("Ada Lovelace");
+	 * ```
+	 */
+	model(): ModelBaseConstructor<UnboundTable<Tb, Fd> & CarryFetch<this>> {
+		return createModelClass<UnboundTable<Tb, Fd> & CarryFetch<this>>();
+	}
+
+	/**
+	 * This table with `model` bound to it: a subclass of {@link model}'s base.
+	 * Rows read from it are instances of `model`, built by its static
+	 * `hydrate()` when it has one. The table's fields, computed fields,
+	 * definition and default fetch are kept.
+	 */
+	attach<C extends ModelConstructor<UnboundTable<Tb, Fd> & CarryFetch<this>>>(
+		model: C & ([ReservedDataKeys<Fd>] extends [never] ? unknown : never),
+	): TableSchema<Tb, Fd, InstanceType<C>> & ModelMark<C> & CarryFetch<this> {
+		for (const field of MODEL_HELPER_FIELDS) {
+			if (field in this._fields || field in this._computed) {
+				throw new OrmError(
+					`Cannot attach a model to table "${this.tb}": field "${field}" is reserved for model helpers`,
+				);
+			}
+		}
+		if (!usesModelBase(model)) {
+			throw new OrmError(
+				"attach() requires a class extending the base returned by table.model()",
+			);
+		}
+		const attached = new TableSchema<Tb, Fd, InstanceType<C>>(
+			this.tb,
+			this._fields,
+			model,
+			this._computed,
+		);
+		(attached as { ddl: TableDdl }).ddl = this.ddl;
+		(attached as { defaultFetch: readonly string[] }).defaultFetch =
+			this.defaultFetch;
+		return attached as TableSchema<Tb, Fd, InstanceType<C>> &
+			ModelMark<C> &
+			CarryFetch<this>;
 	}
 
 	/**
@@ -341,12 +537,14 @@ export class TableSchema<
 			["id"],
 			this.computedFields,
 		);
-		if (result.success && mode === "row" && this.model) {
+		if (result.success && mode === "row" && this._modelClass) {
 			return {
 				success: true,
-				data: Object.assign(
-					Object.create(this.model.prototype),
-					result.data as object,
+				data: hydrateModelRow(
+					this._modelClass,
+					this.tb,
+					usesModelBase(this._modelClass),
+					result.data,
 				),
 			};
 		}
@@ -477,8 +675,8 @@ export class TableSchema<
  * @param fields - A record of field names to type definitions.
  * @param model - Optionally, a class to link to the table. Rows read from the
  *   table are then instances of the class (so its methods and getters are
- *   available), and instances of it are accepted as record content. The class
- *   constructor is not run when hydrating a row.
+ *   available), and instances of it are accepted as record content. Without a
+ *   static `hydrate()` method, its constructor is not run when hydrating a row.
  * @returns A {@link TableSchema} instance.
  *
  * @example
@@ -498,10 +696,16 @@ export function table<
 	tb: Tb extends string ? Tb : never,
 	fields: Fd,
 	model?: M,
-): TableSchema<Tb, Fd, [M] extends [never] ? unknown : InstanceType<M>> {
+): TableSchema<Tb, Fd, [M] extends [never] ? unknown : InstanceType<M>> &
+	([M] extends [never] ? unknown : ModelMark<M>) {
 	return new TableSchema<
 		Tb,
 		Fd,
 		[M] extends [never] ? unknown : InstanceType<M>
-	>(tb, fields, model);
+	>(tb, fields, model) as TableSchema<
+		Tb,
+		Fd,
+		[M] extends [never] ? unknown : InstanceType<M>
+	> &
+		([M] extends [never] ? unknown : ModelMark<M>);
 }

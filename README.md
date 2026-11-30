@@ -431,9 +431,51 @@ fields declared in the table plus the instance type of the class. Notes:
   their own enumerable properties; getters and methods are not stored.
 - Hydration also applies to rows resolved by `.fetch()`, each with its own class.
   Queries with a `.return()` projection return plain objects.
-- Helpers that issue queries themselves (such as `this.update()` or static
-  `findByEmail()` methods) are not provided: write them against your `db`
-  instance, e.g. `db.select("user").where(...)`.
+- A class with a static `hydrate()` builds its own instances from each row,
+  so its constructor and private fields run as usual.
+
+#### Model helpers
+
+A class can query through the ORM that read it. Extend the base class that
+`table.model()` gives, bind the subclass with `attach()`, and take it from the
+ORM with `db.model(tb)`: its static `select`, `create`, `insert`, `update`,
+`upsert` and `delete` run on that ORM, and each record it reads can
+`select()`, `update()` and `delete()` itself and reach the ORM as `$orm`. The
+ORM is kept beside the record, never on it, so it is not written back. The
+class of `table.model()` keeps `$orm`, `select`, `update` and `delete` for
+these helpers: a table with a field of one of those names cannot take it.
+
+```typescript illustrative
+import { type HydrationInput, orm, t, table } from "surqlize";
+
+const user = table("user", { name: t.string(), email: t.string() });
+
+class User extends user.model() {
+  static hydrate(record: HydrationInput<typeof user.schema>) {
+    return Object.assign(new User(), record);
+  }
+
+  rename(name: string) {
+    return this.update().set({ name });
+  }
+
+  static findByEmail(email: string) {
+    return this.select().where((row) => row.email.eq(email));
+  }
+}
+
+const db = orm(surreal, user.attach(User));
+const Users = db.model("user");
+
+const [ada] = await Users.findByEmail("ada@example.com");
+await ada?.rename("Ada Lovelace");
+```
+
+Call static queries on `db.model("user")`, not on `User`: the class itself is
+bound to no ORM, and its statics throw an `OrmError` that says so. With
+`surqlize/effect`, `db.model(tb)` builds the same queries, and they run, with
+those of the records it reads, through `db.execute(...)`. A model fetches what
+its table's `withFetch()` names.
 
 ### Edges and graph relations
 
@@ -702,6 +744,25 @@ purchases[0]!.in;               // RecordId<"user">  (left as a link)
 Record links wrapped in `option<…>` or `array<…>` are resolved too, so
 `fetch("tags")` on an `array<record<tag>>` field yields an array of full `tag`
 objects.
+
+A table can name the relations every select on it fetches with `.withFetch()`,
+nested paths included. Its selects and live queries fetch them and are typed
+so; `.fetch()` adds to them and `.withoutFetch()` drops them. Writes still take
+record ids, and return them, because SurrealDB 3 has no `FETCH` on `CREATE` or
+`UPDATE`. A `.where()` sees the stored link, because SurrealDB filters before
+it fetches.
+
+```typescript illustrative
+const comment = table("comment", {
+  content: t.string(),
+  author: t.record("user"),
+  category: t.option(t.record("category")),
+}).withFetch("author", "author.org");
+
+const comments = await db.select("comment");   // each author a user, with its org
+await db.select("comment").fetch("category");  // author, author.org and category
+await db.select("comment").withoutFetch();     // author: RecordId<"user">
+```
 
 #### Splitting arrays with SPLIT
 

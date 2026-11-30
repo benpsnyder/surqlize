@@ -2,6 +2,7 @@ import { escapeIdent, RecordId, Table } from "surrealdb";
 import { OrmError } from "../error.ts";
 import { ModelType } from "../schema/model-type.ts";
 import type { Orm } from "../schema/orm.ts";
+import type { DefaultFetchOf, TableSchema } from "../schema/table.ts";
 import type { RowTraversal } from "../schema/traversal.ts";
 import {
 	type AbstractType,
@@ -183,6 +184,47 @@ export type FetchedSchema<
 				}>
 			: E;
 
+/**
+ * The row a select on `T` gives before any projection: the table's schema with
+ * the relations it fetches by default ({@link TableSchema.withFetch}) resolved.
+ * A table that fetches none gives its schema as it is. Over several tables, a
+ * path is fetched when every table fetches it, as at runtime.
+ */
+export type DefaultEntry<
+	O extends Orm,
+	T extends keyof O["tables"] & string,
+> = [DefaultFetchOf<O["tables"][T]>] extends [never]
+	? O["tables"][T]["schema"]
+	: FetchedSchema<O, O["tables"][T]["schema"], DefaultFetchOf<O["tables"][T]>>;
+
+/**
+ * The paths a select over `tables` fetches by default: those every one of them
+ * fetches, mirroring {@link DefaultEntry}.
+ */
+export function defaultFetchOf(
+	orm: Orm,
+	tables: string | readonly string[],
+): string[] {
+	const names = typeof tables === "string" ? [tables] : tables;
+	const registry = orm.tables as Record<string, TableSchema | undefined>;
+	const lists = names.map((name) => registry[name]?.defaultFetch ?? []);
+	if (lists.length === 0) return [];
+	const [first, ...rest] = lists as [readonly string[], ...string[][]];
+	return first.filter((path) => rest.every((list) => list.includes(path)));
+}
+
+/**
+ * The row schema of a select over `tables` with `paths` fetched: the row, as
+ * {@link resolveSubjectSchema} gives it, with the paths resolved.
+ */
+function fetchedSubjectSchema(
+	orm: Orm,
+	tables: string | readonly string[],
+	paths: readonly string[],
+): AbstractType {
+	return resolveFetchObject(resolveSubjectSchema(orm, tables), paths, orm);
+}
+
 /** A sort expression computed in the projection under `alias`. */
 type HoistedSort = { alias: string; sql: string };
 
@@ -241,7 +283,7 @@ function splitSchema(
 		}
 	}
 	return schema instanceof ModelType
-		? new ModelType(resolved, schema.model)
+		? new ModelType(resolved, schema.model, schema.tb, schema.usesModelBase)
 		: new ObjectType(resolved);
 }
 
@@ -253,8 +295,13 @@ export class SelectQuery<
 	O extends Orm,
 	C extends WorkableContext<O>,
 	T extends keyof O["tables"] & string,
-	E extends AbstractType = O["tables"][T]["schema"],
+	E extends AbstractType = DefaultEntry<O, T>,
 	Only extends boolean = false,
+	/**
+	 * The stored row `.where()` filters: the table's schema, links as ids. A
+	 * model's queries give it, where `O` is not known yet.
+	 */
+	Source extends AbstractType = O["tables"][T]["schema"],
 > extends Query<C, QueryResult<E, Only>> {
 	readonly [__ctx]: C;
 	private _only = false;
@@ -307,6 +354,13 @@ export class SelectQuery<
 			// remaining case (a RecordId) needs an explicit cast.
 			this.tb = String((subject as RecordId<T>).table) as T;
 		}
+
+		// The relations the table fetches by default (`table.withFetch()`).
+		const fetch = defaultFetchOf(orm, this.tb);
+		if (fetch.length > 0) {
+			this._fetch = fetch;
+			this._fetchResolvedType = fetchedSubjectSchema(orm, this.tb, fetch);
+		}
 	}
 
 	get entry(): E {
@@ -331,10 +385,10 @@ export class SelectQuery<
 		>;
 	}
 
-	only(): SelectQuery<O, C, T, E, true> {
+	only(): SelectQuery<O, C, T, E, true, Source> {
 		return this.derive((next) => {
 			next._only = true;
-		}) as SelectQuery<O, C, T, E, true>;
+		}) as SelectQuery<O, C, T, E, true, Source>;
 	}
 
 	/**
@@ -368,7 +422,7 @@ export class SelectQuery<
 				RowTraversal<C, T> &
 				RowExtend<C, ResolveEntry<E>>,
 		) => P,
-	): SelectQuery<O, C, T, R, Only> {
+	): SelectQuery<O, C, T, R, Only, Source> {
 		const tb = this.rowActionable(this.entry) as Actionable<
 			C,
 			ResolveEntry<E>
@@ -387,10 +441,10 @@ export class SelectQuery<
 		const entryFields = fields ? Object.entries(fields) : undefined;
 
 		return this.derive((next) => {
-			const select = next as unknown as SelectQuery<O, C, T, R, Only>;
+			const select = next as unknown as SelectQuery<O, C, T, R, Only, Source>;
 			select._entry = entry;
 			select._entryFields = entryFields;
-		}) as unknown as SelectQuery<O, C, T, R, Only>;
+		}) as unknown as SelectQuery<O, C, T, R, Only, Source>;
 	}
 
 	/**
@@ -401,23 +455,20 @@ export class SelectQuery<
 	 */
 	where(
 		cb: (
-			tb: Actionable<C, ResolveEntry<O["tables"][T]["schema"]>> &
-				RowTraversal<C, T>,
+			tb: Actionable<C, ResolveEntry<Source>> & RowTraversal<C, T>,
 		) => Workable<C>,
 	): this;
-	where(filter: WhereObject<C, ResolveEntry<O["tables"][T]["schema"]>>): this;
+	where(filter: WhereObject<C, ResolveEntry<Source>>): this;
 	where(
 		input:
 			| ((
-					tb: Actionable<C, ResolveEntry<O["tables"][T]["schema"]>> &
-						RowTraversal<C, T>,
+					tb: Actionable<C, ResolveEntry<Source>> & RowTraversal<C, T>,
 			  ) => Workable<C>)
-			| WhereObject<C, ResolveEntry<O["tables"][T]["schema"]>>,
+			| WhereObject<C, ResolveEntry<Source>>,
 	): this {
 		const tb = this.rowActionable(
 			resolveSubjectSchema(this[__ctx].orm, this.tb),
-		) as Actionable<C, ResolveEntry<O["tables"][T]["schema"]>> &
-			RowTraversal<C, T>;
+		) as Actionable<C, ResolveEntry<Source>> & RowTraversal<C, T>;
 
 		const condition =
 			typeof input === "function"
@@ -607,7 +658,7 @@ export class SelectQuery<
 	 */
 	split<F extends FieldKeys<O, T>>(
 		...fields: F[]
-	): SelectQuery<O, C, T, SplitEntry<E, F>, Only> {
+	): SelectQuery<O, C, T, SplitEntry<E, F>, Only, Source> {
 		if (this._groupBy !== undefined) {
 			throw new OrmError(
 				"split() cannot be combined with groupBy() or groupAll(): SurrealDB does not allow SPLIT and GROUP in one query",
@@ -622,7 +673,7 @@ export class SelectQuery<
 		}
 		return this.derive((next) => {
 			next._split = fields;
-		}) as unknown as SelectQuery<O, C, T, SplitEntry<E, F>, Only>;
+		}) as unknown as SelectQuery<O, C, T, SplitEntry<E, F>, Only, Source>;
 	}
 
 	private assertNotSplit(method: string): void {
@@ -633,25 +684,50 @@ export class SelectQuery<
 		}
 	}
 
+	/**
+	 * Fetch these relations: the result holds the records they reach in place of
+	 * their ids, and its type says so. The paths add to those fetched already,
+	 * the table's own ({@link TableSchema.withFetch}) included.
+	 */
 	fetch<P extends FetchPaths<O, T>>(
 		...fields: P[]
-	): SelectQuery<O, C, T, FetchedSchema<O, E, P>, Only> {
+	): SelectQuery<O, C, T, FetchedSchema<O, E, P>, Only, Source> {
 		// Build a resolved schema where fetched record references are replaced
 		// with the referenced table's ObjectType schema, recursing into nested
 		// paths so parse() validates the resolved objects instead of expecting
 		// RecordIds. SurrealDB expands every record along a fetched path, so
 		// `out.author` resolves both `out` and its nested `author`.
-		const currentSchema =
-			this._entry?.[__type] ?? resolveSubjectSchema(this[__ctx].orm, this.tb);
+		const paths = [...new Set([...(this._fetch ?? []), ...fields])];
+		const currentSchema = this._entry?.[__type];
 		const resolved =
-			currentSchema instanceof ObjectType
-				? resolveFetchObject(currentSchema, fields, this[__ctx].orm)
-				: undefined;
+			currentSchema === undefined
+				? fetchedSubjectSchema(this[__ctx].orm, this.tb, paths)
+				: currentSchema instanceof ObjectType
+					? resolveFetchObject(currentSchema, paths, this[__ctx].orm)
+					: undefined;
 
 		return this.derive((next) => {
-			next._fetch = fields;
+			next._fetch = paths;
 			if (resolved) next._fetchResolvedType = resolved;
-		}) as unknown as SelectQuery<O, C, T, FetchedSchema<O, E, P>, Only>;
+		}) as unknown as SelectQuery<O, C, T, FetchedSchema<O, E, P>, Only, Source>;
+	}
+
+	/**
+	 * Fetch nothing: drop the relations the table fetches by default
+	 * ({@link TableSchema.withFetch}) and any given to `.fetch()` so far, so each
+	 * link comes back as its record id. A `.fetch()` after it fetches again.
+	 * Call it before `.return()` and `.split()`, which type the row.
+	 */
+	withoutFetch(): SelectQuery<O, C, T, Source, Only, Source> {
+		if (this._entry !== undefined || (this._split && this._split.length > 0)) {
+			throw new OrmError(
+				"withoutFetch() must come before return() and split(): they typed the row with what it fetches",
+			);
+		}
+		return this.derive((next) => {
+			next._fetch = undefined;
+			next._fetchResolvedType = undefined;
+		}) as unknown as SelectQuery<O, C, T, Source, Only, Source>;
 	}
 
 	timeout(duration: string): this {
@@ -855,7 +931,7 @@ export class SelectQuery<
  */
 export function resolveFetchObject(
 	schema: ObjectType,
-	paths: string[],
+	paths: readonly string[],
 	orm: Orm,
 ): ObjectType {
 	// Group paths by head segment, collecting the remaining (nested) paths.
@@ -875,7 +951,7 @@ export function resolveFetchObject(
 		if (fieldType) resolved[head] = resolveFetchField(fieldType, tails, orm);
 	}
 	return schema instanceof ModelType
-		? new ModelType(resolved, schema.model)
+		? new ModelType(resolved, schema.model, schema.tb, schema.usesModelBase)
 		: new ObjectType(resolved);
 }
 
