@@ -191,8 +191,8 @@ function reasonOf(error: unknown): string {
 }
 
 /**
- * Open a client at the configured address, signed in and pointed at the
- * configured namespace and database, making one attempt within the deadline.
+ * Open a client at the configured address, signed in, making one attempt
+ * within the deadline.
  *
  * The address is typed by its scheme, so a URL from configuration is checked
  * here. A WebSocket client would retry a refused connection on its own
@@ -206,8 +206,6 @@ function reasonOf(error: unknown): string {
 function open(config: CliConfig): Promise<Client> {
 	const options = {
 		timeout: CONNECT_TIMEOUT_MS,
-		namespace: Namespace(config.namespace),
-		database: Database(config.database),
 		auth: () => ({
 			username: config.username,
 			password: Redacted.make(config.password),
@@ -247,11 +245,14 @@ function names(definitions: Definition[]): string[] {
  * Connect a client, signed in and pointed at the configured namespace and
  * database.
  *
- * A connect that fails or runs out of time has already released what it
- * opened, so there is nothing to close.
+ * The selection is made with `use` once connected, not in `connect`'s
+ * options: over WebSocket the server defines the namespace and database a
+ * `use` names, as 2.x's `use` did, while a selection given to `connect` must
+ * already exist. A connect that fails or runs out of time has already released
+ * what it opened, so there is nothing to close then.
  */
 async function connect(config: CliConfig): Promise<Client> {
-	return open(config).catch((error: unknown) => {
+	const surreal = await open(config).catch((error: unknown) => {
 		// A refused sign-in is the server's answer, not a failure to connect.
 		if (error instanceof SurrealAuthenticationError) throw error;
 		if (error instanceof DOMException && error.name === "TimeoutError")
@@ -265,6 +266,20 @@ async function connect(config: CliConfig): Promise<Client> {
 			cause: error,
 		});
 	});
+
+	try {
+		await surreal.use({
+			namespace: Namespace(config.namespace),
+			database: Database(config.database),
+		});
+	} catch (error) {
+		// An open socket keeps the process alive, so a failure that is
+		// reported but not closed would hang instead of exiting.
+		await surreal.close().catch(() => {});
+		throw error;
+	}
+
+	return surreal;
 }
 
 /** Load the schema and connect, running `body` with both. */
