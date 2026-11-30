@@ -1322,6 +1322,8 @@ The transaction object (`tx`) has all the same query-builder methods as the main
 
 To abandon the queries of a transaction when a request is aborted, use `tx.withSignal(signal)`. It returns a handle on the same transaction, so `commit()` and `cancel()` work on either. They are deliberately not bound to the signal: a request that is being abandoned cannot leave the outcome of a commit in doubt.
 
+On SurrealDB 3.0.x, a record written in a transaction or a batch has no `id` field when it is selected by its id later in the same transaction (`SELECT * FROM user:ada`), though a select of its table keeps it. `db.select(id)` and `db.select("user", "ada")` name the id in their projection, so they answer with it on every version. A `return()` projection or a `where()` that reads `id` of such a record still sees none there; select it from its table on 3.0.x.
+
 ## Live queries
 
 Subscribe to real-time changes with `db.live()`. It compiles to a SurrealDB [`LIVE SELECT`](https://surrealdb.com/docs/surrealql/statements/live) statement and resolves to a typed `LiveSubscription`:

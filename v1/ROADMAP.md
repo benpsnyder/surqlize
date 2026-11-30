@@ -68,9 +68,9 @@ Done when no `async`, `await` or `new Promise` remains outside the Promise facad
 - ⬜ Model helpers: a table bound to a class, with the class's queries and methods ([surrealdb/surqlize#106](https://github.com/surrealdb/surqlize/pull/106)).
 - ✅ Computed fields in schema statements and migrations, those written as raw SurrealQL included ([surrealdb/surqlize#108](https://github.com/surrealdb/surqlize/issues/108), [#117](https://github.com/surrealdb/surqlize/pull/117)).
 - ✅ The migrator reads `IN` and `INSIDE`, a parenthesised `THROW` and a field named `permissions` the way the server writes them ([surrealdb/surqlize#116](https://github.com/surrealdb/surqlize/pull/116)).
-- ⬜ Record access that verifies an external JWT ([surrealdb/surqlize#115](https://github.com/surrealdb/surqlize/pull/115)).
-- ⬜ SurrealDB 3.0.x: a record selected by its id inside the batch or transaction that wrote it comes back without its `id`. Work around it in the renderer, or document it, so 3.0.x users are not surprised.
-- ⬜ TypeScript 7: the five README examples it rejects compile there too.
+- ✅ Record access that verifies an external JWT ([surrealdb/surqlize#115](https://github.com/surrealdb/surqlize/pull/115)).
+- ✅ SurrealDB 3.0.x: a record selected by its id inside the batch or transaction that wrote it comes back without its `id`. Work around it in the renderer, or document it, so 3.0.x users are not surprised.
+- ✅ TypeScript 7: the five README examples it rejects compile there too.
 
 Where an item builds on an open pull request upstream, its work is brought onto the 3.0 core and its author is credited in the commit.
 

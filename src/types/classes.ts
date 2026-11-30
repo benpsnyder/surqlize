@@ -9,6 +9,7 @@ import {
 	Uuid,
 } from "surrealdb";
 import type { FieldPermissions } from "../schema/ddl/permissions";
+import type { StandardSchemaProps } from "../standard-schema";
 import type { FieldDdl, FieldDefault, OnDeleteAction } from "./ddl";
 import {
 	converting,
@@ -67,6 +68,14 @@ export abstract class AbstractType<T = unknown> {
 
 	infer = undefined as unknown as T;
 	accept = undefined as unknown as T;
+
+	/**
+	 * This type as a [Standard Schema](https://standardschema.dev), installed on
+	 * the prototype by `installStandardSchema`. Declared here rather than by
+	 * augmenting this module, since the published declarations are bundled and
+	 * an augmentation of `./types/classes` would name a module they do not have.
+	 */
+	declare readonly "~standard": StandardSchemaProps<unknown, T>;
 
 	/**
 	 * This type as an Effect Schema. Decoding a value the database returned

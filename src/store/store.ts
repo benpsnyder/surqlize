@@ -647,8 +647,15 @@ export class TableWriter<O extends Orm, Tb extends keyof O["tables"] & string> {
 	}
 }
 
-/** Create a {@link Store} over an ORM. */
-export function createStore<O extends Orm>(
+/**
+ * Create a {@link Store} over an ORM.
+ *
+ * The bound is `Orm<any>`, which any ORM meets at once: checking an ORM of
+ * given tables against `Orm` itself relates their tables to `AnyTable[]`, which
+ * TypeScript 7 reports as infinitely circular (TS5114).
+ */
+// biome-ignore lint/suspicious/noExplicitAny: an ORM of any tables
+export function createStore<O extends Orm<any>>(
 	db: O,
 	options?: StoreOptions,
 ): Store<O> {
