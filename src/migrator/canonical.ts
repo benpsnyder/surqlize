@@ -148,7 +148,7 @@ export function canonicalise(statement: string): string {
 	// both are lifted out and re-appended in a fixed position.
 	const { body, comment, permissions } = extractTrailingClauses(result);
 
-	const parts = [normaliseTypeClause(body).trim()];
+	const parts = [unwrapComputed(normaliseTypeClause(body).trim())];
 	if (comment) parts.push(`COMMENT ${comment}`);
 
 	// Only fields and tables take a rule per operation. Everywhere else
@@ -184,6 +184,43 @@ function unwrapThen(statement: string): string {
 		statement.slice(open + 1, close) +
 		statement.slice(close + 1)
 	);
+}
+
+/**
+ * Remove the parentheses a `COMPUTED` expression is stored without.
+ *
+ * SurrealDB drops those around the whole expression: `COMPUTED (array::len(x))`
+ * reads back as `COMPUTED array::len(x)`, and `COMPUTED ((SELECT …))` as
+ * `COMPUTED (SELECT …)`. And it drops a pair that only doubles another:
+ * `array::len(((SELECT …)))` reads back as `array::len((SELECT …))`. Both are
+ * removed from both sides, so the two compare alike however many there were.
+ */
+function unwrapComputed(body: string): string {
+	const match = body.match(/\bCOMPUTED\s+/);
+	if (match?.index === undefined) return body;
+
+	const start = match.index + match[0].length;
+	let expression = collapseDoubled(body.slice(start).trim());
+	while (
+		expression.startsWith("(") &&
+		matchParen(expression, 0) === expression.length - 1
+	) {
+		expression = expression.slice(1, -1).trim();
+	}
+	return `${body.slice(0, start)}${expression}`;
+}
+
+/** Collapse every `((x))` whose inner pair is the whole of the outer to `(x)`. */
+function collapseDoubled(expression: string): string {
+	let result = expression;
+	for (let i = 0; i < result.length - 1; i++) {
+		if (result[i] !== "(" || result[i + 1] !== "(") continue;
+		const inner = matchParen(result, i + 1);
+		if (inner === -1 || matchParen(result, i) !== inner + 1) continue;
+		result = `${result.slice(0, i)}${result.slice(i + 1, inner + 1)}${result.slice(inner + 2)}`;
+		i -= 1;
+	}
+	return result;
 }
 
 /** Index of the `)` matching the `(` at `openIndex`, or -1 if unbalanced. */

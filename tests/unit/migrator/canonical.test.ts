@@ -133,6 +133,43 @@ describe("Spelling differences that mean nothing", () => {
 		).toBe(true);
 	});
 
+	test("a COMPUTED expression is stored without the parentheses around it", () => {
+		// The stored forms are SurrealDB 3.3.4's.
+		expect(
+			equivalent(
+				`DEFINE FIELD fullName ON TABLE user COMPUTED (string::concat($this.first, " ", $this.last));`,
+				"DEFINE FIELD fullName ON user COMPUTED string::concat($this.first, ' ', $this.last) PERMISSIONS FULL",
+			),
+		).toBe(true);
+		expect(
+			equivalent(
+				"DEFINE FIELD c ON TABLE m COMPUTED ((SELECT VALUE id FROM post));",
+				"DEFINE FIELD c ON m COMPUTED (SELECT VALUE id FROM post) PERMISSIONS FULL",
+			),
+		).toBe(true);
+		expect(
+			equivalent(
+				"DEFINE FIELD n ON TABLE user COMPUTED (array::len(((SELECT VALUE $this.id FROM post WHERE $this.author = $parent.id))));",
+				"DEFINE FIELD n ON user COMPUTED array::len((SELECT VALUE $this.id FROM post WHERE $this.author = $parent.id)) PERMISSIONS FULL",
+			),
+		).toBe(true);
+	});
+
+	test("parentheses that group part of a COMPUTED expression still count", () => {
+		expect(
+			equivalent(
+				"DEFINE FIELD n ON TABLE m COMPUTED ($this.a + 1) * 2;",
+				"DEFINE FIELD n ON m COMPUTED $this.a + 1 * 2 PERMISSIONS FULL",
+			),
+		).toBe(false);
+		expect(
+			equivalent(
+				"DEFINE FIELD n ON TABLE m COMPUTED (($this.a + 1) * 2);",
+				"DEFINE FIELD n ON m COMPUTED ($this.a + 1) * 2 PERMISSIONS FULL",
+			),
+		).toBe(true);
+	});
+
 	test("an apostrophe inside a literal is left alone", () => {
 		// Rewriting quotes around a string containing one would change it
 		expect(
