@@ -8,9 +8,9 @@ Each alpha is one commit on `v1-effect`, squash-merged from a pull request in th
 
 ### 1. Install and upgrade
 
-- ⬜ Pin the SDK by its release ref, `surrealdb-3.0.0-alpha.2`. alpha.0 pins the pre-release ref, which holds the same package.
-- ⬜ A package ref of surqlize for each alpha: the built package at a tag of its own, so a consumer installs it with no build step and no build allowance. `prepare` stays for building from source.
-- ⬜ `MIGRATING.md` from surqlize 0.1 on surrealdb 2.x to 1.0, from alpha.0's notes:
+- ✅ Pin the SDK by its release ref, `surrealdb-3.0.0-alpha.2`. alpha.0 pins the pre-release ref, which holds the same package.
+- ✅ A package ref of surqlize for each alpha: the built package at a tag of its own, so a consumer installs it with no build step and no build allowance. `prepare` stays for building from source.
+- ✅ `MIGRATING.md` from surqlize 0.1 on surrealdb 2.x to 1.0, from alpha.0's notes:
   - the connection: `SurrealClient.connect`, sessions, and which client a call needs;
   - results typed by decoders;
   - the 3.0 error names;
@@ -18,7 +18,7 @@ Each alpha is one commit on `v1-effect`, squash-merged from a pull request in th
   - retries, timeouts and signals;
   - the transaction callback;
   - an empty batch.
-- ⬜ Install notes for Bun and for a pnpm workspace: a named catalog and its build allowances.
+- ✅ Install notes for Bun and for a pnpm workspace: a named catalog and its build allowances.
 
 Done when a fresh Bun project and a fresh pnpm workspace each install alpha.1 and run the README's quick start on SurrealDB 3.3.4 and on the embedded engine.
 
