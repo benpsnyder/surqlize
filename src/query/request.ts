@@ -293,6 +293,16 @@ export function diagnoseSdkError(
 	_connection: SurrealHandle,
 	error: unknown,
 ): unknown {
+	return duplicateInstall(error) ?? error;
+}
+
+/**
+ * The {@link DuplicateSurrealError} for `error`, if it is the failure a
+ * duplicated `surrealdb` install causes, and `undefined` otherwise.
+ */
+export function duplicateInstall(
+	error: unknown,
+): DuplicateSurrealError | undefined {
 	if (
 		error instanceof Error &&
 		EMPTY_SUBJECT.test(error.message) &&
@@ -300,7 +310,7 @@ export function diagnoseSdkError(
 	) {
 		return new DuplicateSurrealError({ cause: error });
 	}
-	return error;
+	return undefined;
 }
 
 /** Await `run`, translating a duplicate-install failure with {@link diagnoseSdkError}. */

@@ -19,6 +19,7 @@ import {
 	sendWith,
 	withSdkDiagnosis,
 } from "./request";
+import { type QueryStatement, queryStatement } from "./statement";
 import { parseWritten } from "./write-result";
 
 export type QueryResult<
@@ -312,6 +313,34 @@ export abstract class Query<
 			this.parseResult(value),
 		);
 	}
+
+	/**
+	 * Compile this query into a statement of the SDK's protocol, version 1:
+	 * the value with `"~surrealdb/statement": 1`, `text`, `bind`, `decode` and
+	 * `classify`. The SDK's `execute` runs it, and so does
+	 * {@link Orm.execute}, and it answers with this query's own result type:
+	 *
+	 * ```ts
+	 * const adults = db.select("user").where((u) => u.age.gte(18)).statement();
+	 *
+	 * const users = await surreal.execute(adults, []); // the SDK's Promise client
+	 * const same = await db.execute(adults);           // the ORM
+	 * ```
+	 *
+	 * The values of the query are bound when it is built, so the statement
+	 * takes no arguments. Its `decode` parses the answer as `await query`
+	 * does, and fails with a {@link QueryDecodeError} that holds what the
+	 * parse threw. Its `classify` keeps the server's errors as they are, as
+	 * `await query` does, but for the one a duplicated `surrealdb` install
+	 * causes, which is a {@link DuplicateSurrealError}.
+	 *
+	 * As with {@link prepare}, options set with `.signal()`,
+	 * `.requestTimeout()` and `.retry()` are not carried over: they configure
+	 * how this query is sent, and a statement is sent by its caller.
+	 */
+	statement(): QueryStatement<this["type"]> {
+		return this.prepare().statement();
+	}
 }
 
 /**
@@ -331,12 +360,15 @@ export class PreparedQuery<T> extends BoundQueryBase {
 	/** A Standard Schema for the answer of `surreal.query(this)`. */
 	readonly decoder: StandardSchemaV1<unknown, readonly [T]>;
 
+	readonly #parse: (value: unknown) => T;
+
 	constructor(
 		query: string,
 		bindings: Record<string, unknown>,
 		parse: (value: unknown) => T,
 	) {
 		super(query, bindings);
+		this.#parse = parse;
 		this.decoder = {
 			"~standard": {
 				version: 1,
@@ -366,6 +398,14 @@ export class PreparedQuery<T> extends BoundQueryBase {
 				},
 			},
 		};
+	}
+
+	/**
+	 * This query as a statement of the SDK's protocol, version 1, for the
+	 * SDK's `execute`. See {@link Query.statement}.
+	 */
+	statement(): QueryStatement<T> {
+		return queryStatement(this.query, this.bindings, this.#parse);
 	}
 }
 

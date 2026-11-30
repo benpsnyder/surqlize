@@ -38,7 +38,7 @@ Done when a fresh Bun project and a fresh pnpm workspace each install alpha.1 an
 
 ### 4. Statements
 
-- ⬜ A surqlize query runs through the SDK's `execute` as a statement of its protocol, version 1 (`text`, `bind`, `decode`, `classify`). It then composes with any other producer of that protocol.
+- ✅ A surqlize query runs through the SDK's `execute` as a statement of its protocol, version 1 (`text`, `bind`, `decode`, `classify`). It then composes with any other producer of that protocol.
 
 ### 5. Left from alpha.0
 

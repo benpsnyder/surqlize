@@ -33,6 +33,12 @@ export type {
 	SurrealConnection,
 } from "./query/request";
 export * from "./query/select";
+export {
+	classifyFailure,
+	QueryDecodeError,
+	type QueryFailure,
+	type QueryStatement,
+} from "./query/statement";
 export * from "./query/transaction";
 export * from "./query/update";
 export * from "./query/upsert";

@@ -1134,6 +1134,22 @@ const people = await surreal.select(new Table("person"), {
 }); // { name: string }[]
 ```
 
+### A query as a statement of the SDK
+
+`.statement()` turns a query, or a prepared one, into a statement of the SDK's protocol, version 1: the value with `"~surrealdb/statement": 1`, `text`, `bind`, `decode` and `classify`. The SDK's `execute` runs it, as it runs a statement from any other producer, and answers with the query's own result type. `db.execute(statement, ...args)` runs one on the ORM's connection, with its signals:
+
+```ts
+const adults = db
+  .select("user")
+  .where((u) => u.age.gte(18))
+  .statement();
+
+const viaSdk = await surreal.execute(adults, []); // the SDK's Promise client
+const viaOrm = await db.execute(adults); // typed as `await` of the query is
+```
+
+The query's values are bound when it is built, so its statement takes no arguments. `decode` parses the answer as `await` does, and fails with a `QueryDecodeError` whose `cause` is what the parse threw. `classify` keeps a server failure as `await` reports it, but for the one a duplicated `surrealdb` install causes, which becomes a `DuplicateSurrealError`. As with `.prepare()`, `.signal()`, `.requestTimeout()` and `.retry()` are not carried over.
+
 ## Batch
 
 Execute multiple queries as a single atomic operation in one round-trip. No intermediate results are available — all queries succeed or all fail together.
