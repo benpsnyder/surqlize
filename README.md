@@ -61,6 +61,7 @@ The query builder and the schema work as they did. Three things differ, each in 
 - **Fluent query builder** - Chain `.select()`, `.where()`, `.return()` with full type safety
 - **Complete CRUD operations** - SELECT, CREATE, UPDATE, DELETE, and UPSERT queries
 - **Live queries** - Real-time `LIVE SELECT` subscriptions with typed notifications that survive reconnects
+- **Effect** - `surqlize/effect` runs the same queries as `Effect`s and live queries as `Stream`s, on the SDK's Effect API ([Effect](#effect))
 - **Cancellation, timeouts and retries** - Abort queries with an `AbortSignal`, bound them with a request timeout, and retry them on transaction conflicts
 - **Graph relationships** - First-class support for edges and graph traversal
 - **Runtime validation** - Opt in to checking written data against the schema before it is sent, with every failing field reported
@@ -1292,6 +1293,131 @@ names.isManaged; // false
 ```
 
 > The table must exist before subscribing (define it up front, e.g. with `DEFINE TABLE`).
+
+## Effect
+
+`surqlize/effect` runs surqlize on the SDK's Effect API (`surrealdb`) instead of its Promise facade. The builders are the same, `db.select()`, `db.create()`, `db.live()` and the rest, and so are the types they infer and the way answers are decoded. What differs is how a query runs: `db.execute(query)` is an `Effect` that needs the SDK's `Surreal` service, and a live query is a `Stream`. Its `orm()` takes the schemas and no client: the client is a layer you provide.
+
+```typescript
+import { Effect, Redacted } from "effect";
+import { Auth, Database, Namespace, Surreal } from "surrealdb";
+
+// The client, as a layer of the SDK: connected when an Effect that needs it runs
+const layer = Surreal.layerWebSocket("ws://localhost:8000", {
+  namespace: Namespace("app"),
+  database: Database("main"),
+  auth: Auth.provider(
+    Effect.succeed({ username: "root", password: Redacted.make("root") }),
+  ),
+});
+```
+
+The examples below provide that `layer`.
+
+### Queries and batches
+
+```typescript run
+import { Effect } from "effect";
+import { t, table } from "surqlize";
+import { orm } from "surqlize/effect";
+
+const member = table("member", { name: t.string(), age: t.number() });
+const db = orm(member);
+
+// Effect<{ id: RecordId<"member">; name: string; age: number }[], QueryFailure, Surreal>
+const adults = db.execute(db.select("member").where((m) => m.age.gte(18)));
+
+const program = Effect.gen(function* () {
+  yield* db.execute(db.create("member", "ada").content({ name: "Ada", age: 36 }));
+  // One request, wrapped in BEGIN and COMMIT: one answer per query
+  const [created, everyone] = yield* db.batch(
+    db.create("member", "kit").content({ name: "Kit", age: 9 }),
+    db.select("member"),
+  );
+  const names = (yield* adults).map((m) => m.name);
+  return { created, everyone, names };
+});
+
+const { names } = await Effect.runPromise(program.pipe(Effect.provide(layer)));
+if (names.join() !== "Ada") throw new Error(`expected Ada, got ${names}`);
+```
+
+A query fails with the SDK's tagged errors (`SurrealAlreadyExistsError`, `SurrealDecodeError` when an answer does not fit the query's type, and the rest of its `CallFailure`) and with surqlize's own, `ValidationError` and `OrmError`, which are tagged too. `Effect.catchTag` handles each:
+
+```typescript run
+import { Effect } from "effect";
+import { t, table } from "surqlize";
+import { orm } from "surqlize/effect";
+
+const member = table("member", { name: t.string(), age: t.number() });
+const db = orm(member).validated();
+
+const again = db
+  .execute(db.create("member", "ada").content({ name: "Ada", age: 36 }))
+  .pipe(
+    Effect.as("created"),
+    Effect.catchTag("SurrealAlreadyExistsError", () => Effect.succeed("exists")),
+    Effect.catchTag("ValidationError", (error) => Effect.succeed(error.message)),
+  );
+
+const outcome = await Effect.runPromise(again.pipe(Effect.provide(layer)));
+if (outcome !== "exists") throw new Error(`expected exists, got ${outcome}`);
+```
+
+An awaited builder of this `orm()` is refused: run it with `db.execute()`. A builder's `.signal()`, `.requestTimeout()` and `.retry()` are the Promise API's; in Effect, interrupt the fiber, pipe the call to `Surreal.withRequestTimeout()`, and use `Effect.retry`.
+
+### Transactions
+
+`db.transaction(body)` runs `body` in an interactive transaction, which commits when the body succeeds and is cancelled when it fails. The body is given the SDK's handle of the transaction: run a query on it with `db.execute(query, tx)`. Such a query needs that transaction, so it cannot run outside it. The transaction needs `Capability.Transactions`, which a WebSocket client has and an HTTP one does not: over `Surreal.layerHttp()` it does not compile.
+
+```typescript run
+import { Effect } from "effect";
+import { t, table } from "surqlize";
+import { orm } from "surqlize/effect";
+
+const account = table("account", { balance: t.number() });
+const db = orm(account);
+
+// Effect<number, QueryFailure | TransactionFailure | "overdrawn", Surreal | Capability.Transactions>
+const withdraw = db.transaction((tx) =>
+  Effect.gen(function* () {
+    yield* db.execute(db.upsert("account", "a").content({ balance: 10 }), tx);
+    const [row] = yield* db.execute(db.update("account", "a").set({ balance: 4 }), tx);
+    if (row === undefined || row.balance < 0) return yield* Effect.fail("overdrawn" as const);
+    return row.balance;
+  }),
+);
+
+const balance = await Effect.runPromise(withdraw.pipe(Effect.provide(layer)));
+if (balance !== 4) throw new Error(`expected 4, got ${balance}`);
+```
+
+### Live queries as a `Stream`
+
+`db.changes(db.live(...))` is a `Stream` of the live query's events, each value decoded by the query's type. Running the stream registers the query; ending or interrupting it kills it. It needs `Capability.Live`, which an HTTP client does not have.
+
+```typescript run
+import { Effect, Fiber, Stream } from "effect";
+import { t, table } from "surqlize";
+import { orm } from "surqlize/effect";
+
+const member = table("member", { name: t.string(), age: t.number() });
+const db = orm(member);
+
+const firstAdult = Effect.gen(function* () {
+  const watching = yield* db
+    .changes(db.live("member").where((m) => m.age.gte(18)))
+    .pipe(Stream.take(1), Stream.runCollect, Effect.forkChild);
+  yield* Effect.sleep("200 millis"); // let the live query register
+  yield* db.execute(db.create("member").content({ name: "Grace", age: 85 }));
+  return yield* Fiber.join(watching);
+});
+
+const [event] = await Effect.runPromise(firstAdult.pipe(Effect.provide(layer)));
+if (event?.action !== "CREATE" || event.value.name !== "Grace") {
+  throw new Error("expected Grace to be created");
+}
+```
 
 ## Generating the database schema
 

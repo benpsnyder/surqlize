@@ -34,7 +34,7 @@ Done when a fresh Bun project and a fresh pnpm workspace each install alpha.1 an
   - live queries and the store's changes are `Stream`s.
 - ✅ The Promise API stays, built on the same core.
 - ✅ Type tests that hold each entry's requirements and error channel exactly, and the SDK's capability gates.
-- ⬜ An Effect section in the README, whose examples are compiled and run.
+- ✅ An Effect section in the README, whose examples are compiled and run.
 
 ### 4. Statements
 

@@ -150,6 +150,13 @@ jobs:
         env:
           SURREAL_URL: ws://localhost:8000
 
+      # The README's `run` blocks need a server: this runs them, after the
+      # README step of the unit job has type-checked them.
+      - name: Run README examples
+        run: bun run test:readme
+        env:
+          SURREAL_URL: ws://localhost:8000
+
   smoke-tests:
     name: Smoke Tests (TypeScript ${{ matrix.typescript }})
     runs-on: ubuntu-latest
