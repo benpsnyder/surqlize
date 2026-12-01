@@ -75,7 +75,7 @@ surqlize 1.0 and the `surrealdb` 3.0 SDK are not on npm. Each installs from git,
 | `effect` | npm, `^4.1.7` |
 | `@surrealdb/node`, the embedded engine, if you use it | `github:benpsnyder/surrealdb.js#surrealdb-node-4.0.0-b5c0d5639585` |
 | `@surrealdb/node-native`, the engine's native addon | npm, `^4.0.0` |
-| `effect-surrealkit`, for `surqlize/surrealkit`, if you use it | `github:benpsnyder/surrealkit#effect-surrealkit-1.0.0-rc.3` |
+| `effect-surrealkit`, for `surqlize/surrealkit`, if you use it | `github:benpsnyder/surrealkit#effect-surrealkit-1.0.0-rc.5` |
 
 ### Bun
 
