@@ -70,7 +70,7 @@ surqlize 1.0 and the `surrealdb` 3.0 SDK are not on npm. Each installs from git,
 
 | Package | From |
 | --- | --- |
-| `surqlize` | `github:benpsnyder/surqlize#surqlize-1.0.0-alpha.3` |
+| `surqlize` | `github:benpsnyder/surqlize#surqlize-1.0.0-alpha.4` |
 | `surrealdb` | `github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.4` |
 | `effect` | npm, `^4.1.7` |
 | `@surrealdb/node`, the embedded engine, if you use it | `github:benpsnyder/surrealdb.js#surrealdb-node-4.0.0-b5c0d5639585` |
@@ -80,7 +80,7 @@ surqlize 1.0 and the `surrealdb` 3.0 SDK are not on npm. Each installs from git,
 ### Bun
 
 ```bash
-bun add surqlize@github:benpsnyder/surqlize#surqlize-1.0.0-alpha.3 \
+bun add surqlize@github:benpsnyder/surqlize#surqlize-1.0.0-alpha.4 \
   surrealdb@github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.4 \
   effect@^4.1.7
 
@@ -101,7 +101,7 @@ packages:
 
 catalogs:
   surreal:
-    surqlize: github:benpsnyder/surqlize#surqlize-1.0.0-alpha.3
+    surqlize: github:benpsnyder/surqlize#surqlize-1.0.0-alpha.4
     surrealdb: github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.4
     effect: ^4.1.7
     "@surrealdb/node": github:benpsnyder/surrealdb.js#surrealdb-node-4.0.0-b5c0d5639585
