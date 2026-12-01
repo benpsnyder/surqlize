@@ -2959,7 +2959,7 @@ different table (`n.out("wrote").out("post")`) is a compile error.
 
 Notes and limits:
 
-- Recursive paths need SurrealDB 2.1 or newer; the CI matrix (3.0.5 to 3.3.0) is
+- Recursive paths need SurrealDB 2.1 or newer; the CI matrix (3.0.5 to 4.0.1) is
   covered by the integration tests.
 - `shortest` is unbounded. If the target is the start record itself, the result
   is `NONE` unless a cycle leads back to it, in which case the result is the walk
