@@ -25,7 +25,7 @@ After:
 
 ```bash
 bun add surqlize@github:benpsnyder/surqlize#surqlize-1.0.0-alpha.4 \
-  surrealdb@github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.4 \
+  surrealdb@github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.5 \
   effect@^4.1.7
 ```
 
@@ -34,7 +34,7 @@ bun add surqlize@github:benpsnyder/surqlize#surqlize-1.0.0-alpha.4 \
   "dependencies": {
     "effect": "^4.1.7",
     "surqlize": "github:benpsnyder/surqlize#surqlize-1.0.0-alpha.4",
-    "surrealdb": "github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.4"
+    "surrealdb": "github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.5"
   }
 }
 ```
