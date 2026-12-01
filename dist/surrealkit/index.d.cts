@@ -1,0 +1,125 @@
+import { Schema, Layer, SchemaAST } from 'effect';
+import { TableDescriptor, EdgeDescriptor, StoreDescriptor } from 'effect-surrealkit';
+import { SurrealClient } from 'effect-surrealkit/client';
+export { SurrealClient } from 'effect-surrealkit/client';
+import { RecordId, DateTime, Duration, Uuid, Decimal, Surreal } from 'surrealdb';
+import { A as AnyType, a as AbstractType, b as OptionType, N as NullType, R as RecordType, S as StringType, c as NumberType, B as BoolType, d as BigIntType, D as DurationType, U as UuidType, e as DecimalType, f as BytesType, g as ArrayType, h as ObjectTypeInner, i as ObjectType, j as UnionType, C as Computed, H as HasDefault, E as EdgeSchema, T as TableSchema } from '../classes-C3ILfHC2.cjs';
+import 'surrealdb/promise';
+
+/**
+ * `surqlize/surrealkit`: surqlize over a module that effect-surrealkit
+ * generated from a SurrealKit schema.
+ *
+ * SurrealKit owns the schema: its `.surql` files are applied to the database
+ * and read back as a schema document, from which effect-surrealkit emits a
+ * module of table descriptors. This entry turns those descriptors into
+ * surqlize tables, typed from the module, so no field is written twice. The
+ * ORM's builders, relations, `withFetch()` and computed fields work on them as
+ * on tables written with `table()`.
+ *
+ * Both libraries run on the SDK's `Surreal` service, so one layer serves the
+ * two: {@link layer} adds effect-surrealkit's client to the layer that
+ * provides `Surreal`. In `db.transaction(body)`, a statement of
+ * effect-surrealkit runs on the same transaction as surqlize's queries with
+ * `tx.execute(statement, input)`: the two commit together, or neither does.
+ */
+
+/**
+ * `B`, a surqlize type, holding the values of `T`: the type a generated
+ * schema decodes to, brands and literal unions included. `B` gives the
+ * operators and functions of the field; `T` is what a row holds and what a
+ * write takes.
+ */
+type Holding<B extends AbstractType, T> = B & {
+    readonly infer: T;
+    readonly accept: T;
+};
+type IsUnion<T, U = T> = T extends unknown ? [U] extends [T] ? false : true : never;
+/** A plain object of a generated row: not a value class of the SDK. */
+type PlainObject<T> = T extends RecordId | DateTime | Duration | Uuid | Decimal | Uint8Array | ReadonlySet<unknown> | ReadonlyMap<unknown, unknown> | readonly unknown[] | Date ? false : T extends object ? true : false;
+/** The surqlize type of a value that is neither NONE nor NULL. */
+type Defined<T> = [T] extends [RecordId<infer Tb>] ? Holding<RecordType<Tb>, T> : [T] extends [string] ? Holding<StringType, T> : [T] extends [number] ? Holding<NumberType, T> : [T] extends [boolean] ? Holding<BoolType, T> : [T] extends [bigint] ? Holding<BigIntType, T> : [T] extends [DateTime] ? Holding<AnyType, T> : [T] extends [Duration] ? Holding<DurationType, T> : [T] extends [Uuid] ? Holding<UuidType, T> : [T] extends [Decimal] ? Holding<DecimalType, T> : [T] extends [Uint8Array] ? Holding<BytesType, T> : [T] extends [ReadonlyArray<infer E>] ? FieldOf<E> extends infer X extends AbstractType ? Holding<ArrayType<X>, T> : never : IsUnion<T> extends true ? Holding<AnyType, T> : PlainObject<T> extends true ? ObjectFields<T> extends infer O extends ObjectTypeInner ? Holding<ObjectType<O>, T> : never : Holding<AnyType, T>;
+type ObjectFields<T> = {
+    -readonly [K in keyof T]-?: FieldOf<T[K]>;
+};
+/**
+ * The surqlize field type of a value a generated schema decodes to. It mirrors
+ * {@link fieldOf}, which builds the same type from the schema at runtime.
+ */
+type FieldOf<T> = [T] extends [never] ? AnyType : unknown extends T ? AnyType : undefined extends T ? FieldOf<Exclude<T, undefined>> extends infer X extends AbstractType ? OptionType<X> : never : null extends T ? [Exclude<T, null>] extends [never] ? NullType : Defined<Exclude<T, null>> extends infer X extends AbstractType ? Holding<UnionType<[NullType, X]>, T> : never : Defined<T>;
+type Presences<D extends TableDescriptor> = D["presence"];
+/** A field the database fills on create: required on select, optional on create. */
+type DefaultedOnCreate<D extends TableDescriptor, K> = K extends keyof Presences<D> ? Presences<D>[K]["select"] extends "required" ? Presences<D>[K]["create"] extends "optional" | "removable" ? true : false : false : false;
+/** A field no write sets: excluded from create, merge and content. */
+type ReadOnly<D extends TableDescriptor, K> = K extends keyof Presences<D> ? K extends "id" | "in" | "out" ? false : Presences<D>[K]["create"] extends "excluded" ? Presences<D>[K]["merge"] extends "excluded" ? true : false : false : false;
+type Field<D extends TableDescriptor, K extends keyof Row<D>> = FieldOf<Row<D>[K]> extends infer X extends AbstractType ? ReadOnly<D, K> extends true ? Computed<X> : DefaultedOnCreate<D, K> extends true ? X & HasDefault : X : never;
+/** The row a table's `select` schema decodes. */
+type Row<D extends TableDescriptor> = D["select"]["Type"];
+/** The surqlize fields of a generated table, `id` included. */
+type FieldsOf<D extends TableDescriptor> = {
+    -readonly [K in keyof Row<D> & string]-?: Field<D, K>;
+};
+type EdgeTables<S extends readonly Schema.Top[]> = S[number]["Type"] extends RecordId<infer Tb> ? Tb : string;
+/** The surqlize table of a generated table descriptor. */
+type TableOf<D extends TableDescriptor> = D extends {
+    readonly type: "relation";
+    readonly edge: infer E extends EdgeDescriptor;
+} ? EdgeSchema<EdgeTables<E["in"]>, D["name"], EdgeTables<E["out"]>, Omit<FieldsOf<D>, "id" | "in" | "out">> : TableSchema<D["name"], FieldsOf<D>, unknown>;
+/** The surqlize tables of a generated store, by name: a schema map for `orm()`. */
+type TablesOf<S extends StoreDescriptor> = {
+    -readonly [K in keyof S["tables"]]: TableOf<S["tables"][K]>;
+};
+/**
+ * The surqlize type of a generated schema's AST. It mirrors {@link FieldOf}:
+ * a record id is a `record<…>`, so links resolve to their table for
+ * traversals and `withFetch()`; a struct is an object of its fields; an array
+ * an array; a value that may be NONE an `option`; and each leaf takes the
+ * generated schema as its own.
+ */
+declare function fieldOf(ast: SchemaAST.AST): AbstractType;
+/**
+ * The surqlize table of a table descriptor of a generated module: its fields
+ * come from the descriptor's `select` schema, so none is written again. A
+ * relation table becomes an edge between the tables it relates.
+ *
+ * @example
+ * ```ts
+ * import { PersonTable } from "./generated/person.js";
+ * const person = fromTable(PersonTable).withFetch("manager");
+ * const db = orm(person);
+ * ```
+ */
+declare function fromTable<const D extends TableDescriptor>(descriptor: D): TableOf<D>;
+/**
+ * The surqlize tables of a generated store, by name, for `orm()`.
+ *
+ * @example
+ * ```ts
+ * import { store } from "./generated/index.js";
+ * const db = orm(fromStore(store));
+ * ```
+ */
+declare function fromStore<const S extends StoreDescriptor>(store: S): TablesOf<S>;
+/**
+ * effect-surrealkit's client over the `Surreal` service: its
+ * `SurrealClient`, from the SDK's `Surreal`. surqlize's Effect ORM needs
+ * `Surreal` itself, so this is the one layer the two need beside the SDK's.
+ */
+declare const clientLayer: Layer.Layer<SurrealClient, never, Surreal>;
+/**
+ * One layer for surqlize's Effect ORM and effect-surrealkit's client: the
+ * SDK's layer, `surreal`, with effect-surrealkit's `SurrealClient` built over
+ * the `Surreal` service it provides. Both libraries then run on the same
+ * connection and session.
+ *
+ * @example
+ * ```ts
+ * const live = layer(
+ *   Surreal.layer({ namespace, database }).pipe(Layer.provideMerge(WebSocketEngine.layer({ url }))),
+ * );
+ * program.pipe(Effect.provide(live));
+ * ```
+ */
+declare const layer: <A, E, R>(surreal: Layer.Layer<A | Surreal, E, R>) => Layer.Layer<A | Surreal | SurrealClient, E, R>;
+
+export { type FieldOf, type FieldsOf, type Holding, type TableOf, type TablesOf, clientLayer, fieldOf, fromStore, fromTable, layer };
