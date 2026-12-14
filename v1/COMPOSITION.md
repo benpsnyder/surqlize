@@ -31,11 +31,21 @@ The reasons, as the code of both shows them:
 
 A field the database fills in on create (`DEFAULT`) may be left out of `.content()`; a field no write may set (`VALUE`, `COMPUTED`) is read-only, as a computed field is. `.withFetch()`, `.computed()` and `.attach()` work on a table from a module as on one from `table()`. A computed field that belongs to the schema is better written in the `.surql`, where SurrealKit applies it and the module reads it back.
 
+### Keys, projections and sessions
+
+Alpha.6 takes the encoded record key from the generated id schema. For named tuples the descriptor supplies the position of each property. The builder snapshots the admitted key and retains native values, including the nanosecond precision of a DateTime. Generated relation endpoints use their declared key schemas. A wildcard accepts an SDK record from any table.
+
+Select the read shape when constructing the table. A full row and a permission-limited row have distinct types and may have different optional keys. A projection retains the constraints on its selected fields. Fetch links before projecting them under aliases. For restricted reads use the connected server version as described in [the migration guide](../MIGRATING.md#from-100-alpha5). Permission checks remain the database's responsibility.
+
+The create, merge and replacement codecs run on their own inputs. Keys and write restrictions declared by the descriptor apply even when optional validation of handwritten fields is disabled. Plain `table()` schemas still accept SDK keys and use their declared defaults.
+
 ## One transaction
 
 Both libraries run on the SDK's `Surreal` service: `layer(surrealLayer)` adds effect-surrealkit's `SurrealClient` to the layer that provides it. A statement of effect-surrealkit is a statement of the SDK's protocol, version 1, so the SDK's `execute` runs it on any `Queryable`, a transaction's handle included. surqlize's `db.transaction(body)` gives its body that handle: `db.execute(query, tx)` and `tx.execute(statement, input)` run on the same transaction, which commits when the body succeeds and is cancelled when either fails. The Promise API does the same with `tx.surreal.execute(statement, [input])`.
 
-The transaction is surqlize's, not effect-surrealkit's: `withTransaction` of effect-surrealkit keeps its handle to itself, so a surqlize query cannot join it.
+Surqlize opens the transaction in this release. In the other direction, `withTransaction` of effect-surrealkit keeps its handle to itself, so a surqlize query cannot join it.
+
+A native function call uses the session. To call a function within a transaction, pass a bound query through the handle or execute a typed statement. A legacy transaction function call fails before dispatch. In the Promise API a model instance that leaves a transaction after commit rebinds to its parent. Its static transaction type stays narrow. Use the original session for a native function call.
 
 ## On the embedded engine
 

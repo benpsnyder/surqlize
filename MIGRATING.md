@@ -1,16 +1,32 @@
 # Migrating from surqlize 0.1 to 1.0
 
-This guide is for a project that uses surqlize 0.1 on the `surrealdb` 2.x SDK and moves to surqlize 1.0, which runs on the `surrealdb` 3.0 SDK (`3.0.0-alpha.6`). surqlize 1.0 is in alpha. It is a proposal on a fork, not a SurrealDB release.
+This guide is for a project that uses surqlize 0.1 on the `surrealdb` 2.x SDK and moves to surqlize 1.0, which runs on the `surrealdb` 3.0 SDK (`3.0.0-alpha.8`). surqlize 1.0 is in alpha. It is a proposal on a fork, not a SurrealDB release.
 
 The schema (`table`, `edge`, `t.*`) and the query builder (`db.select()`, `db.create()`, `.where()`, `.return()` and the rest) work as they did. What changes is the connection you give `orm()`, and the parts of surqlize that touch the SDK. Each section below names one change, with a "Before" (surqlize 0.1 on `surrealdb` 2.x) and an "After" (surqlize 1.0 on `surrealdb` 3.0).
 
-This guide covers what surqlize users meet. For every 2.x call of the SDK itself and its 3.0 form, see [the SDK's MIGRATING.md](https://github.com/benpsnyder/surrealdb.js/blob/v3-effect-alpha.6/MIGRATING.md).
+This guide covers what surqlize users meet. For every 2.x call of the SDK itself and its 3.0 form, see [the SDK's MIGRATING.md](https://github.com/benpsnyder/surrealdb.js/blob/v3-effect-alpha.8/MIGRATING.md).
+
+## From 1.0.0-alpha.5
+
+Upgrade the SDK and ORM together. Use SDK alpha.8 with this version of the ORM and regenerate any Kit modules with rc.8. Keep the previous lockfile and generated modules together if you need to return to alpha.5 and SDK alpha.7. Import the ORM and the optional adapter as ES modules so they share class identities.
+
+**Function calls.** A native function call belongs to a session. The server can execute a native call outside a transaction even when the call carries a transaction id. Replace a transaction's `tx.run(greet, [name])` with a typed statement or a query bound to that transaction. For example, with `surql` from `surrealdb`, use ``await tx.surreal.query(surql`RETURN fn::greet(${name})`)`` inside a Promise transaction. For an Effect transaction, use ``yield* tx.query(surql`RETURN fn::greet(${name})`)``. The query returns one result per statement. An old JavaScript call to the transaction method is refused before dispatch. A session can still call `db.run(greet, [name])`.
+
+**Generated keys.** For a key declared as `[city: string, at: datetime]`, use `db.select("reading", { at, city })` or `db.select("reading", [city, at])`. The descriptor supplies the order. Supply every named part exactly once. Preserve the tuple type when constructing SDK records and ranges separately. An array of unknown length cannot establish that the timestamp is the second component. Keep the named fields out of the written data. Read them from the returned row. Omitting the key still addresses the whole table. An explicit `undefined` argument on a generated table is an error.
+
+**Reads and writes.** Use `fromTable(descriptor, { visibility: "visible", serverVersion: await client.version() })` or the equivalent `fromStore` option when the reader may lack a field. The default expects the full select shape. Choose the create input for new records and the content input for complete replacements, including `upsert().content()`. A replacement can require fields with create defaults. Merge inputs follow the field's removal rules. Generated keys and operation inputs are checked independently of the optional ORM validation setting.
+
+**Restricted reads.** Obtain the version from the connected client before building a visible table or store. For conditional permissions inside an object, the adapter requires a supported stable server from 3.1.6, the earliest tested version that passed the restricted projection. A 3.0.5 fixture returned a nested value to a reader who should have seen only the public fields. On that line the adapter refuses the restricted view before a query starts. Select only known public fields through an explicit projection, or upgrade the server. This also applies when wrapping a Kit `readAs` descriptor for such a table. A visible schema describes which fields might be absent. Database permissions still belong on the server.
+
+**Projection order.** Call `fetch("author")` before `return(post => ({ writer: post.author }))`. The builder resolves the requested link under its output alias. If you project first, the callback has already committed to the record id type. The reverse order now fails at construction.
+
+**Stored writes.** A generated create that omits a server default preserves the existing default on replay. A repeated operation can still trigger an update event. If an answer is missing, reconcile the committed state independently. The outbox now preserves SDK DateTime values at nanosecond precision. Older readers cannot decode those entries. Before reverting, retain a backup and settle or reconcile pending writes with the new reader. Never delete an unsettled queue or treat changing dependencies as a data restore.
 
 ## Installing
 
-The examples target the alpha.5 package once tagged. Use TypeScript 5.9 or later with strict checking. The SDK already requires that floor. Projects using 5.0 through 5.8 must upgrade their compiler. The alpha.5 fix for TS5114 lets TypeScript 7.1 check both entry points with `skipLibCheck: false`. Keep one installed copy each of the SDK and Effect. For generated tables use the matching `effect-surrealkit` rc.7 emitter and regenerate both the code and its manifest from the original schema document.
+The examples target the alpha.6 package once tagged. Use TypeScript 5.9 or later with strict checking. The SDK already requires that floor. Projects using 5.0 through 5.8 must upgrade their compiler. The alpha.5 fix for TS5114 lets TypeScript 7.1 check both entry points with `skipLibCheck: false`. Keep one installed copy each of the SDK and Effect. For generated tables use the matching `effect-surrealkit` rc.8 emitter and regenerate both the code and its manifest from the original schema document.
 
-The `surrealdb` 3.0 SDK is not on npm. Install it, and surqlize, from git package refs. Each holds the built package, so nothing is built on install. surqlize's tags have the form `surqlize-<version>`, such as `surqlize-1.0.0-alpha.5`. `effect` 4 is a peer of the SDK and of surqlize, so install it too.
+The `surrealdb` 3.0 SDK is not on npm. Install it, and surqlize, from git package refs. Each holds the built package, so nothing is built on install. surqlize's tags have the form `surqlize-<version>`, such as `surqlize-1.0.0-alpha.6`. `effect` 4 is a peer of the SDK and of surqlize, so install it too.
 
 Before:
 
@@ -26,8 +42,8 @@ Before:
 After:
 
 ```bash
-bun add surqlize@github:benpsnyder/surqlize#surqlize-1.0.0-alpha.5 \
-  surrealdb@github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.6 \
+bun add surqlize@github:benpsnyder/surqlize#surqlize-1.0.0-alpha.6 \
+  surrealdb@github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.8 \
   effect@^4.1.7
 ```
 
@@ -35,8 +51,8 @@ bun add surqlize@github:benpsnyder/surqlize#surqlize-1.0.0-alpha.5 \
 {
   "dependencies": {
     "effect": "^4.1.7",
-    "surqlize": "github:benpsnyder/surqlize#surqlize-1.0.0-alpha.5",
-    "surrealdb": "github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.6"
+    "surqlize": "github:benpsnyder/surqlize#surqlize-1.0.0-alpha.6",
+    "surrealdb": "github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.8"
   }
 }
 ```
@@ -87,7 +103,7 @@ const db = orm(surreal, user);
 
 - Close the client with `surreal.close()`, or declare it with `await using`.
 - The address is typed by its scheme. A URL read from configuration goes through the SDK's `isWebSocketUrl()` first.
-- SDK alpha.6 selects the namespace and database given to `connect`. When creating a database, define it explicitly in your setup and select it with `use` before querying.
+- SDK alpha.8 selects the namespace and database given to `connect`. When creating a database, define it explicitly in your setup and select it with `use` before querying.
 
 ### No unconnected client
 
