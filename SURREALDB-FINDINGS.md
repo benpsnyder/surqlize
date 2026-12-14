@@ -22,6 +22,24 @@ Measured against **SurrealDB 3.2.0** — 57 definition probes:
 
 ---
 
+## Compatibility check through 4.0.2
+
+The original 57 definitions produced the same 45 changes and 12 refusals on
+3.0.5, 3.1.6, 3.2.6 and 3.3.5. SurrealDB 4.0.2 returned 44 changes and
+13 errors over both HTTP and WebSocket. Its embedded engine gave the same
+counts. The historical script deliberately retains its 3.2.0 expectations,
+so it reports one difference on 4.0.2.
+
+The additional error is the single-column `FULLTEXT` definition without an
+analyzer. The index is already present in `INFO FOR TABLE` when the server
+reports the missing default analyzer `like`. Inspect the catalog before
+repeating a failed operation. Surqlize requires an explicit analyzer.
+
+`INFO` still omits the issued position of a sequence. In the tested 3.2.6,
+3.3.5 and 4.0.2 engines, redefining only the batch size restarted the
+counter. Removing and recreating a sequence restarted it on all five lines.
+See [the sequence upgrade guidance](MIGRATING.md#preserve-issued-sequence-numbers).
+
 ## The one thing to fix
 
 **`INFO FOR …` does not round-trip.** What it returns is not a set of statements that

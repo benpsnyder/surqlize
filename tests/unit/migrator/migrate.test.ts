@@ -194,6 +194,20 @@ describe("migrate", () => {
 });
 
 describe("rollback", () => {
+	for (const statement of [
+		"REMOVE SEQUENCE invoice_no;",
+		"DEFINE SEQUENCE invoice_no BATCH 1 START 10;",
+	]) {
+		test(`a legacy inverse cannot reset a sequence through ${statement}`, async () => {
+			const last = migration({ down: ["REMOVE TABLE other;", statement] });
+			const { surreal, sql } = withHistory([last]);
+			await expect(rollback(surreal)).rejects.toThrow(/sequence.*counter/i);
+			expect(sql().some((line) => line.includes("REMOVE TABLE other"))).toBe(
+				false,
+			);
+		});
+	}
+
 	test("runs the down statements of the most recent migration", async () => {
 		const older = migration({
 			id: new RecordId("_migrations", "first"),

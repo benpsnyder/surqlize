@@ -27,6 +27,14 @@ To approve exactly what you reviewed, pass the result of `plan` as the final arg
 
 If the connection closes during a migration or undo, the database may have committed the change. Reconnect and check the schema, history and affected rows before deciding what to do. Reinstalling an old package cannot restore a database. To go back to an old writer, restore the compatible database backup, code, generated files and lockfile together, then reconcile later writes.
 
+### Preserve issued sequence numbers
+
+Keep each existing sequence's name, `BATCH` and `START` unchanged. SurrealDB reports the starting value and batch size through `INFO` but omits the current counter. Changing the definition or recreating it can issue a number that was already used. Planning now refuses automatic changes, renames and removals of existing sequences, including removals requested with `removeMissing`.
+
+You can still add a sequence. Put it in its own migration if you will need to undo other changes independently. Rollback stops before running any inverse that would remove or recreate a sequence, including older recorded instructions. If a change is necessary, stop writers, verify the last issued numbers against an independent record, and rehearse the change on a restored copy. Verify that the next issued number exceeds all previous ones before resuming writes.
+
+In-place changes now record an inverse that overwrites only the changed definition. Removed and renamed definitions still use plain creation for the old name. Existing history is left intact. Preview older inverses and verify them on a copy before applying them.
+
 ### Renaming a populated string field on 4.x
 
 On a populated SCHEMAFULL table, a new required field needs an existing-row migration. Use the following narrow path for one required string, optionally protected by one synchronous unique index. Declare the destination with `.was("username")`. Keep the table and grants unchanged. Other fields, custom grants, events, a differently shaped index or an unsupported conversion need a separate authored migration.

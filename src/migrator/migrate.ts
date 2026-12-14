@@ -4,7 +4,7 @@ import type { QueryConnection } from "../query/request";
 import type { DefinableSchema } from "../schema/ddl/define";
 import type { DatabaseEntity } from "../schema/ddl/entities";
 import { verifiedServer } from "../utils/server-version";
-import { type Diff, type DiffOptions, diff } from "./diff";
+import { type Diff, type DiffOptions, diff, sequenceRollback } from "./diff";
 import {
 	attempt,
 	IrreversibleMigrationError,
@@ -375,7 +375,10 @@ export function assertRollbackable(migration: AppliedMigration): void {
  */
 export const rollbackable = (
 	migration: AppliedMigration,
-): Effect.Effect<void, MigrationModifiedError | IrreversibleMigrationError> =>
+): Effect.Effect<
+	void,
+	MigratorOrmError | MigrationModifiedError | IrreversibleMigrationError
+> =>
 	Effect.suspend(() => {
 		const refused = refusal(migration);
 		return refused === undefined ? Effect.void : Effect.fail(refused);
@@ -384,7 +387,11 @@ export const rollbackable = (
 /** Why a recorded migration cannot be rolled back, if it cannot. */
 function refusal(
 	migration: AppliedMigration,
-): MigrationModifiedError | IrreversibleMigrationError | undefined {
+):
+	| MigratorOrmError
+	| MigrationModifiedError
+	| IrreversibleMigrationError
+	| undefined {
 	const actual = checksum(migration.up);
 	if (actual !== migration.checksum) {
 		return new MigrationModifiedError({
@@ -396,6 +403,18 @@ function refusal(
 			actual,
 		});
 	}
+
+	// Older histories recorded a destructive inverse instead of a refusal.
+	if (
+		migration.down.some(
+			(line) =>
+				line === sequenceRollback ||
+				/^\s*(?:DEFINE|REMOVE)\s+SEQUENCE\b/i.test(line),
+		)
+	)
+		return migratorOrmError(
+			"Cannot roll back a sequence. Its current counter is unavailable. Recover from a verified backup.",
+		);
 
 	// Read from `down` whatever the migration's age: one written before keys were
 	// hidden holds the text the database reports, one written since holds a note.

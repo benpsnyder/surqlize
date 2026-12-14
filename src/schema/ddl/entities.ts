@@ -218,6 +218,7 @@ export function sequence(
 		kind: "sequence",
 		name,
 		key: name,
+		previousNames: options.previousNames,
 		define: ({ overwrite }: DefineOptions = {}) => {
 			const parts = ["DEFINE SEQUENCE"];
 			if (overwrite) parts.push("OVERWRITE");

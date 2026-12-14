@@ -157,7 +157,7 @@ export function canonicalise(statement: string): string {
 		parts.push(
 			normalisePermissions(permissions, /^DEFINE FIELD\b/i.test(result)),
 		);
-	} else if (permissions && !/^(FULL|NONE)$/i.test(permissions)) {
+	} else if (permissions && !/^FULL$/i.test(permissions)) {
 		parts.push(`PERMISSIONS ${permissions}`);
 	}
 
