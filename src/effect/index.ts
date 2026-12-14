@@ -30,7 +30,7 @@ import {
 	type Capability,
 	type LiveEvent,
 	type Queryable,
-	Surreal,
+	type Surreal,
 	type SurrealDecodeError,
 	type SurrealLiveClosedError,
 	type Transaction,
