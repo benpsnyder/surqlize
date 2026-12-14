@@ -1,0 +1,18 @@
+{
+	"compilerOptions": {
+		"target": "ESNext",
+		"lib": ["ESNext", "DOM", "DOM.Iterable"],
+		"module": "Preserve",
+		"moduleResolution": "Bundler",
+		"allowJs": true,
+		"checkJs": true,
+		"strict": true,
+		"skipLibCheck": false,
+		"types": ["node"],
+		"noEmit": true,
+		"exactOptionalPropertyTypes": true,
+		"noUncheckedIndexedAccess": true,
+		"verbatimModuleSyntax": true
+	},
+	"include": ["legacy.mjs"]
+}

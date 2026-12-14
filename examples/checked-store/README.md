@@ -56,3 +56,28 @@ builds corrected declarations. The current example always checks the
 new declarations with `skipLibCheck: false`. The two processes share
 only the disposable database. The demonstration does not move a queue
 or a migration history between incompatible readers.
+
+### Reproduce the legacy declaration check
+
+After installing the legacy dependencies, run
+`(cd legacy && node node_modules/typescript/bin/tsc)`. With the registry
+package this command reports TS1003 and TS1109 at line 1394 of its
+`dist/index.d.ts`. The upgrade test uses that package's JavaScript.
+
+To check the same reader against the later source build, start at the
+root of this repository with the earlier commit available locally.
+Choose a new, empty directory outside the repository and set `CHECK` to
+its absolute path. Use Bun 1.4.5 for the historical lockfile.
+
+```sh
+set -eu
+test -n "$CHECK"
+mkdir "$CHECK/source" "$CHECK/reader"
+git archive 27e080f61c70498c289d5d3a371788620f2ece16 | tar -x -C "$CHECK/source"
+(cd examples/checked-store/legacy && cp legacy.mjs package.json tsconfig.json "$CHECK/reader/")
+(cd "$CHECK/source" && bun ci --ignore-scripts && bun run build && npm pack --offline --ignore-scripts --pack-destination "$CHECK")
+(cd "$CHECK/reader" && bun add --ignore-scripts ./../surqlize-0.1.0.tgz && node node_modules/typescript/bin/tsc)
+```
+
+The second check must pass with the same SDK, JavaScript and compiler.
+Keep this comparison separate from the legacy runtime installation.

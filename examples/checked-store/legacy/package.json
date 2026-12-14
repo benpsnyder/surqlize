@@ -5,5 +5,9 @@
 	"dependencies": {
 		"surqlize": "0.1.0",
 		"surrealdb": "2.2.2"
+	},
+	"devDependencies": {
+		"@types/node": "24.19.5",
+		"typescript": "5.9.3"
 	}
 }
