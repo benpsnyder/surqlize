@@ -3,6 +3,7 @@ import { derived, get } from "svelte/store";
 import { type LiveMessage, QueryStore, type StoreSnapshot } from "../../../src";
 import { pendingStore, queryStore } from "../../../src/svelte";
 import { recoverBinding } from "../../helpers/live-recovery";
+import { pendingView } from "../../helpers/outbox";
 
 type Row = { id: string; n: number };
 
@@ -123,6 +124,16 @@ describe("queryStore", () => {
 });
 
 describe("pendingStore", () => {
+	test("clears the mounted view when its queue retires and keeps the stored write", async () => {
+		const store = await pendingView();
+		const seen: number[] = [];
+		const off = pendingStore(store).subscribe((ops) => seen.push(ops.length));
+		store.pending.dispose();
+		expect(seen).toEqual([1, 0]);
+		off();
+		expect(await store.storage.load()).toHaveLength(1);
+	});
+
 	test("follows the pending writes of a store", () => {
 		let ops: readonly { table: string; id: unknown; kind: "create" }[] = [];
 		const listeners = new Set<() => void>();

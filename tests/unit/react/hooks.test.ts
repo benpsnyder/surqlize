@@ -10,6 +10,7 @@ import {
 	useStore,
 } from "../../../src/react";
 import { recoverBinding } from "../../helpers/live-recovery";
+import { pendingView } from "../../helpers/outbox";
 
 // The test renderer announces its own deprecation on every use.
 const warn = console.error;
@@ -185,6 +186,16 @@ describe("useQuery", () => {
 });
 
 describe("usePending", () => {
+	test("clears the mounted view when its queue retires and keeps the stored write", async () => {
+		const store = await pendingView();
+		const { seen, Probe } = probe(() => usePending(store));
+		mount(createElement(StrictMode, null, createElement(Probe)));
+		expect(last(seen)).toMatchObject([{ id: "prior" }]);
+		await act(async () => store.pending.dispose());
+		expect(last(seen)).toEqual([]);
+		expect(await store.storage.load()).toHaveLength(1);
+	});
+
 	test("follows the pending writes of a store", async () => {
 		let ops: readonly { table: string; id: unknown; kind: "create" }[] = [];
 		const listeners = new Set<() => void>();

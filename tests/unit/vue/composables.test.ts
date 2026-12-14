@@ -12,6 +12,7 @@ import { renderToString } from "vue/server-renderer";
 import { type LiveMessage, QueryStore } from "../../../src";
 import { provideStore, usePending, useQuery, useStore } from "../../../src/vue";
 import { recoverBinding } from "../../helpers/live-recovery";
+import { pendingView } from "../../helpers/outbox";
 
 type Row = { id: string; n: number };
 
@@ -180,6 +181,17 @@ describe("useQuery", () => {
 });
 
 describe("usePending", () => {
+	test("clears the mounted view when its queue retires and keeps the stored write", async () => {
+		const store = await pendingView();
+		const scope = effectScope();
+		const pending = scope.run(() => usePending(store));
+		expect(pending?.value).toMatchObject([{ id: "prior" }]);
+		store.pending.dispose();
+		expect(pending?.value).toEqual([]);
+		scope.stop();
+		expect(await store.storage.load()).toHaveLength(1);
+	});
+
 	test("follows the pending writes of a store", async () => {
 		let ops: readonly { table: string; id: unknown; kind: "create" }[] = [];
 		const listeners = new Set<() => void>();

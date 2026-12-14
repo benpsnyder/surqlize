@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, mock, test } from "bun:test";
 import type { LiveMessage } from "../../../src";
 import { QueryStore } from "../../../src";
 import { recoverBinding } from "../../helpers/live-recovery";
+import { pendingView } from "../../helpers/outbox";
 
 // Under Bun, `solid-js` resolves to its server build, where effects never run.
 // These tests need the browser build, and the code under test must get the same
@@ -149,6 +150,19 @@ describe("createQuery", () => {
 });
 
 describe("createPending", () => {
+	test("clears the mounted view when its queue retires and keeps the stored write", async () => {
+		const store = await pendingView();
+		const { value: pending, dispose } = root(() =>
+			bindings.createPending(store),
+		);
+		await wait();
+		expect(pending()).toMatchObject([{ id: "prior" }]);
+		store.pending.dispose();
+		expect(pending()).toEqual([]);
+		dispose();
+		expect(await store.storage.load()).toHaveLength(1);
+	});
+
 	test("follows the pending writes of a store", async () => {
 		let ops: readonly { table: string; id: unknown; kind: "create" }[] = [];
 		const listeners = new Set<() => void>();
