@@ -1,0 +1,9 @@
+{
+	"name": "checked-person-legacy",
+	"private": true,
+	"type": "module",
+	"dependencies": {
+		"surqlize": "0.1.0",
+		"surrealdb": "2.2.2"
+	}
+}

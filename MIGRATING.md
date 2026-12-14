@@ -6,6 +6,20 @@ The schema (`table`, `edge`, `t.*`) and the query builder (`db.select()`, `db.cr
 
 This guide covers what surqlize users meet. For every 2.x call of the SDK itself and its 3.0 form, see [the SDK's MIGRATING.md](https://github.com/benpsnyder/surrealdb.js/blob/v3-effect-alpha.10/MIGRATING.md).
 
+## Live views and the 0.1 return test
+
+Keep one store per authenticated client and installation. A pending read
+can outlive a view. Await `store.close()` before releasing the client,
+and `stop.close()` to finish a live subscription's cleanup. A stale view
+can still display its last good projection while it waits for a fresh
+snapshot. Check the reason before relying on the current data.
+
+The [checked-store example](examples/checked-store/README.md#start-with-an-existing-row)
+runs the old JavaScript packages and both current APIs against one
+disposable database. It also records the declaration limitation in the
+original published 0.1.0 package. Preserve a matched backup when changing
+the schema, migration history or queued writes.
+
 ## From 1.0.0-alpha.6
 
 Install one SDK alpha.10 instance. When using Kit, regenerate the contracts and the manifest with rc.9. The optional adapter marks imported tables as externally managed. Apply their definitions through Kit. To transfer ownership, review the complete document with `handoffSchema` and test both owners separately on fresh databases. Any reported loss stops conversion. See the [standalone application](examples/checked-store/README.md).

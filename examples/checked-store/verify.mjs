@@ -110,15 +110,19 @@ async function exercise() {
 		);
 		// Sync can also emit a document. Check the authored source is still current.
 		run("surrealkit", "compile", "--out", schema, "--check");
-		execFileSync(
-			process.execPath,
-			["--import", "effect-surrealkit/register", "example.ts"],
-			{
+		const program = (...args) =>
+			execFileSync(process.execPath, args, {
 				env: { ...process.env, SURREAL_URL: url },
 				stdio: "inherit",
 				timeout: 30000,
-			},
-		);
+			});
+		const upgrade = process.argv.includes("--upgrade");
+		if (upgrade) program("legacy/legacy.mjs", "--seed");
+		program("--import", "effect-surrealkit/register", "example.ts");
+		if (upgrade) {
+			program("upgrade.ts");
+			program("legacy/legacy.mjs", "--readback");
+		}
 	} finally {
 		server.kill();
 		const force = setTimeout(() => server.kill("SIGKILL"), 5000);

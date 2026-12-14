@@ -3,3 +3,6 @@
 /bun.lock
 /pnpm-lock.yaml
 /database/setup.surql
+/legacy/node_modules/
+/legacy/bun.lock
+/legacy/pnpm-lock.yaml
