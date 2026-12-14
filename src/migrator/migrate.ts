@@ -3,6 +3,7 @@ import { type CallFailure, RecordId } from "surrealdb";
 import type { QueryConnection } from "../query/request";
 import type { DefinableSchema } from "../schema/ddl/define";
 import type { DatabaseEntity } from "../schema/ddl/entities";
+import { requireLocalDefinitions } from "../schema/ddl/ownership";
 import { verifiedServer } from "../utils/server-version";
 import { type Diff, type DiffOptions, diff, sequenceRollback } from "./diff";
 import {
@@ -150,6 +151,7 @@ export const planWith = (
 	options: DiffOptions = {},
 ): Effect.Effect<MigrationPlan, MigrateFailure> =>
 	Effect.gen(function* () {
+		yield* attempt(() => requireLocalDefinitions(schemas));
 		const { snapshot } = yield* historyWith(send);
 		const current = yield* introspectWith(send);
 		return yield* planAgainst(current, schemas, options, snapshot);
@@ -234,6 +236,7 @@ export const migrateWith = (
 	version?: Effect.Effect<string | undefined, CallFailure>,
 ): Effect.Effect<AppliedMigration | null, MigrateFailure> =>
 	Effect.gen(function* () {
+		yield* attempt(() => requireLocalDefinitions(schemas));
 		const { snapshot, entries } = yield* historyWith(send);
 		if (!entries.every(validForwardChecksum))
 			return yield* Effect.fail(

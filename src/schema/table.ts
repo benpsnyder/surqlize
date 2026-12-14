@@ -28,6 +28,11 @@ import {
 import type { EventOptions } from "./ddl/event-ddl";
 import type { IndexOptions } from "./ddl/index-ddl";
 import {
+	type CarryOwner,
+	type LocalSchema,
+	requireLocal,
+} from "./ddl/ownership";
+import {
 	patchTableDdl,
 	type TableDdl,
 	type TablePermissions,
@@ -298,7 +303,8 @@ export class TableSchema<
 		expression: ComputedExpression<Tb, Fd, T> | SurqlExpression,
 	): TableSchema<Tb, Fd & { [K in N]: Computed<T> }, I> &
 		CarryFetch<this> &
-		CarryModel<this> {
+		CarryModel<this> &
+		CarryOwner<this> {
 		if (
 			this._modelClass &&
 			usesModelBase(this._modelClass) &&
@@ -332,7 +338,8 @@ export class TableSchema<
 			this.defaultFetch;
 		return next as TableSchema<Tb, Fd & { [K in N]: Computed<T> }, I> &
 			CarryFetch<this> &
-			CarryModel<this>;
+			CarryModel<this> &
+			CarryOwner<this>;
 	}
 
 	/** The names of this table's computed fields. */
@@ -386,7 +393,8 @@ export class TableSchema<
 	 * @param orm - The ORM the expressions are built against.
 	 */
 	// biome-ignore lint/suspicious/noExplicitAny: accepts an ORM over any tables
-	computedStatements(orm: Orm<any>): string[] {
+	computedStatements(this: this & LocalSchema, orm: Orm<any>): string[] {
+		requireLocal(this);
 		return this.computedExpressions(orm).map(
 			([name, sql]) =>
 				`DEFINE FIELD OVERWRITE ${escapeIdent(name)} ON TABLE ${escapeIdent(this.tb)} COMPUTED ${sql}`,
@@ -459,7 +467,10 @@ export class TableSchema<
 	 */
 	attach<C extends ModelConstructor<UnboundTable<Tb, Fd> & CarryFetch<this>>>(
 		model: C & ([ReservedDataKeys<Fd>] extends [never] ? unknown : never),
-	): TableSchema<Tb, Fd, InstanceType<C>> & ModelMark<C> & CarryFetch<this> {
+	): TableSchema<Tb, Fd, InstanceType<C>> &
+		ModelMark<C> &
+		CarryFetch<this> &
+		CarryOwner<this> {
 		for (const field of MODEL_HELPER_FIELDS) {
 			if (field in this._fields || field in this._computed) {
 				throw new OrmError(
@@ -483,7 +494,8 @@ export class TableSchema<
 			this.defaultFetch;
 		return attached as TableSchema<Tb, Fd, InstanceType<C>> &
 			ModelMark<C> &
-			CarryFetch<this>;
+			CarryFetch<this> &
+			CarryOwner<this>;
 	}
 
 	/**

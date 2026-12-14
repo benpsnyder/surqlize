@@ -341,7 +341,10 @@ describe("relations, withFetch() and computed fields on generated tables", () =>
 	});
 
 	test("a record link is fetched, a computed field computed, a relation related", async () => {
-		await db().defineComputed();
+		// The fixture owns the schema. The generated adapter can only read it.
+		await getTestDb().surreal.query(
+			"DEFINE TABLE person SCHEMALESS; DEFINE FIELD shout ON person COMPUTED string::uppercase(name)",
+		);
 		await getTestDb().surreal.query(
 			new BoundQuery(
 				"CREATE person:boss CONTENT $boss; CREATE person:ada CONTENT $ada; CREATE team:core SET name = 'Core'",

@@ -1315,6 +1315,19 @@ The query's values are bound when it is built, so its statement takes no argumen
 
 ## With surrealkit
 
+### Keep SurrealKit as the schema owner
+
+Keep the schema in your Kit project. After changing the authored files, run these commands there and commit the generated files. In CI use the two checks to detect drift. Apply the authored schema through Kit alone.
+
+```sh
+surrealkit compile --out schema.v2.json
+effect-surrealkit --input schema.v2.json --out generated --store app
+surrealkit compile --out schema.v2.json --check
+effect-surrealkit --input schema.v2.json --out generated --store app --check
+```
+
+Tables and relations returned by `fromTable` and `fromStore` are query definitions. They retain Kit ownership through derived schemas. ORM schema generation, computed-field DDL and migrations refuse them, even in a mixed list. Declare computed fields in the Kit schema before querying them. Avoid `removeMissing` on a database with tables omitted from an ORM plan. A list of ordinary ORM definitions alone cannot identify separately managed tables already on a server.
+
 Use the rc.8 emitter alongside SDK alpha.8. A generated table carries its key codec, so a tuple must have the declared length and element types. Named components may be supplied as an object in either order. A caller that reads with limited field permissions can choose `fromStore(store, { visibility: "visible", serverVersion: await client.version() })`. The default expects all selected fields. Nested restricted fields require a verified server from 3.1.6. See [the migration guide](MIGRATING.md#from-100-alpha5) for the legacy fallback, projection order and stored-write compatibility.
 
 [SurrealKit](https://github.com/surrealdb/surrealkit) keeps a project's schema in `.surql` files, and effect-surrealkit emits a module of table descriptors from what the database holds once they are applied. `surqlize/surrealkit` builds surqlize tables from that module, so no field is written twice, and runs effect-surrealkit's statements and surqlize's queries in one transaction. It needs `effect-surrealkit` 1.0.0-rc.8 or later, an optional peer. Why the schema lives on SurrealKit's side: [v1/COMPOSITION.md](v1/COMPOSITION.md).

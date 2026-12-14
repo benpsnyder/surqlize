@@ -193,7 +193,7 @@ describe("relations, withFetch() and computed fields", () => {
 		assertType<Equal<NonNullable<Row["manager"]>["name"], string>>();
 		assertType<Equal<Row["shout"], string>>();
 		expect(query.toString()).toContain("FETCH manager");
-		expect(person.computedStatements(db).join("\n")).toContain(
+		expect(person.computedExpressions(db)[0]?.[1]).toContain(
 			"string::uppercase($this.name)",
 		);
 		// @ts-expect-error a path the table does not have

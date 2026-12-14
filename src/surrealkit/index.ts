@@ -41,6 +41,7 @@ import type {
 } from "surrealdb";
 import { OrmError } from "../error";
 import type { TransactionOpener } from "../query/scoped";
+import { type ExternalSchema, external } from "../schema/ddl/ownership";
 import {
 	type DescriptorCodecs,
 	type DescriptorKey,
@@ -271,17 +272,18 @@ type EdgeTables<S extends readonly Schema.Top[]> =
 export type TableOf<
 	D extends TableDescriptor,
 	V extends Visibility = "select",
-> = D extends {
-	readonly type: "relation";
-	readonly edge: infer E extends EdgeDescriptor;
-}
-	? EdgeSchema<
-			EdgeTables<E["in"]>,
-			D["name"],
-			EdgeTables<E["out"]>,
-			FieldsOf<D, V>
-		>
-	: TableSchema<D["name"], FieldsOf<D, V>, unknown>;
+> = ExternalSchema &
+	(D extends {
+		readonly type: "relation";
+		readonly edge: infer E extends EdgeDescriptor;
+	}
+		? EdgeSchema<
+				EdgeTables<E["in"]>,
+				D["name"],
+				EdgeTables<E["out"]>,
+				FieldsOf<D, V>
+			>
+		: TableSchema<D["name"], FieldsOf<D, V>, unknown>);
 
 /** The surqlize tables of a generated store, by name: a schema map for `orm()`. */
 export type TablesOf<
@@ -582,14 +584,16 @@ export function fromTable(
 	checkVisibleRead(descriptor, visibility, options?.serverVersion);
 	const fields = fieldsOf(descriptor, visibility);
 	if (descriptor.type === "relation" && descriptor.edge !== undefined) {
-		return edge(
-			edgeTables(descriptor.edge.in, descriptor.name),
-			descriptor.name,
-			edgeTables(descriptor.edge.out, descriptor.name),
-			fields,
+		return external(
+			edge(
+				edgeTables(descriptor.edge.in, descriptor.name),
+				descriptor.name,
+				edgeTables(descriptor.edge.out, descriptor.name),
+				fields,
+			),
 		);
 	}
-	return table(descriptor.name, fields);
+	return external(table(descriptor.name, fields));
 }
 
 /**

@@ -45,9 +45,9 @@ export interface GeneratedSchema {
  * await surreal.query(statements.map((s) => s.sql).join("\n"));
  * ```
  */
-export function generateSchema(
-	// biome-ignore lint/suspicious/noExplicitAny: accepts an ORM over any tables
-	orm: Orm<any>,
+export function generateSchema<O extends Orm>(
+	orm: O &
+		(O["tables"][keyof O["tables"]] extends DefinableSchema ? unknown : never),
 	options: SchemaOptions = {},
 ): GeneratedSchema {
 	const overwrite = options.mode !== "if-not-exists";

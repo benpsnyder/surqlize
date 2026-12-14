@@ -11,6 +11,7 @@ import { defineEvent } from "../schema/ddl/event-ddl";
 import type { FlatField } from "../schema/ddl/flatten";
 import { flattenFields } from "../schema/ddl/flatten";
 import { defineIndex } from "../schema/ddl/index-ddl";
+import { requireLocalDefinitions } from "../schema/ddl/ownership";
 import { EdgeSchema } from "../schema/edge";
 import { canonicalise } from "./canonical";
 import { type ExistingRows, existingRowsDiff } from "./existing-rows";
@@ -89,6 +90,7 @@ export function diff(
 	current: CurrentSchema,
 	options: DiffOptions = {},
 ): Diff {
+	requireLocalDefinitions(definitions);
 	const drafts: Draft[] = [];
 	const schemas = definitions.filter(isTableSchema);
 	const entities = definitions.filter(isDatabaseEntity);

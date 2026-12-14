@@ -85,6 +85,7 @@ import {
 	type SingleTable,
 	targetOf,
 } from "./arguments";
+import { type ExternalSchema, requireLocal } from "./ddl/ownership";
 import {
 	hasDescriptor,
 	type IdOf,
@@ -460,10 +461,15 @@ export class Orm<
 	 * await db.defineComputed();
 	 * ```
 	 */
-	defineComputed(...tables: (keyof this["tables"] & string)[]): Promise<void> {
+	defineComputed(
+		...tables: Extract<T[number], ExternalSchema> extends never
+			? (keyof this["tables"] & string)[]
+			: never
+	): Promise<void> {
 		const names = tables.length > 0 ? tables : Object.keys(this.tables);
 		const statements = names.flatMap((name) => {
 			const schema = (this.tables as Record<string, AnyTable>)[name];
+			if (schema) requireLocal(schema);
 			return schema instanceof TableSchema
 				? schema.computedStatements(this)
 				: [];
