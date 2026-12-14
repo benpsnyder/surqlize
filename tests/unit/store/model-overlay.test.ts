@@ -65,15 +65,20 @@ const rawTask = {
  * An ORM whose selects answer Ada's task, and whose writes fail as a dropped
  * connection does, so that they wait in the store's outbox.
  */
-function modelDb() {
+function modelDb(accept = false) {
+	let task = rawTask;
 	const session = {
 		query: async (text: string) => {
-			if (!text.startsWith("(SELECT")) throw new Error("socket closed");
+			if (!text.startsWith("(SELECT")) {
+				if (!accept) throw new Error("socket closed");
+				task = { ...rawTask, name: "Augusta" };
+				return [[task]];
+			}
 			return [
 				[
 					text.includes("FETCH profile")
-						? { ...rawTask, profile: rawProfile }
-						: rawTask,
+						? { ...task, profile: rawProfile }
+						: task,
 				],
 			];
 		},
@@ -169,4 +174,38 @@ describe("Store model overlays", () => {
 		unsubscribeFetched();
 		await store.dispose?.();
 	});
+});
+
+test("a write answer without fetched links keeps the hydrated model and its private fields until re-read", async () => {
+	const db = modelDb(true);
+	const store = createStore(db, { idleMs: 0, debounceMs: 20 });
+	const query = store.query("optimistic_task", (q) => q.fetch("profile"));
+	const observed: string[] = [];
+	const off = query.subscribe(() => {
+		const current = query.getSnapshot();
+		if (current.status === "success") {
+			const first = current.data[0]!;
+			observed.push(
+				first.profile instanceof OptimisticProfile &&
+					Object.is(first.$orm, db) &&
+					Object.is(first.profile.$orm, db)
+					? first.label
+					: "lost profile or owner",
+			);
+		}
+	});
+	try {
+		await tick();
+		const edit = store
+			.table("optimistic_task")
+			.update("ada", { name: "Augusta" });
+		await edit.committed;
+		await tick(45);
+		expect(observed[0]).toBe("Task: Ada");
+		expect(observed.at(-1)).toBe("Task: Augusta");
+		expect(observed).not.toContain("lost profile or owner");
+	} finally {
+		off();
+		store.dispose();
+	}
 });

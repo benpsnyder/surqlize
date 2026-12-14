@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { derived, get } from "svelte/store";
 import { type LiveMessage, QueryStore, type StoreSnapshot } from "../../../src";
 import { pendingStore, queryStore } from "../../../src/svelte";
+import { recoverBinding } from "../../helpers/live-recovery";
+import { pendingView } from "../../helpers/outbox";
 
 type Row = { id: string; n: number };
 
@@ -122,6 +124,16 @@ describe("queryStore", () => {
 });
 
 describe("pendingStore", () => {
+	test("clears the mounted view when its queue retires and keeps the stored write", async () => {
+		const store = await pendingView();
+		const seen: number[] = [];
+		const off = pendingStore(store).subscribe((ops) => seen.push(ops.length));
+		store.pending.dispose();
+		expect(seen).toEqual([1, 0]);
+		off();
+		expect(await store.storage.load()).toHaveLength(1);
+	});
+
 	test("follows the pending writes of a store", () => {
 		let ops: readonly { table: string; id: unknown; kind: "create" }[] = [];
 		const listeners = new Set<() => void>();
@@ -150,4 +162,34 @@ describe("pendingStore", () => {
 	test("is empty without a store", () => {
 		expect(get(pendingStore(null))).toHaveLength(0);
 	});
+});
+
+test("two readers recover one GAP burst across remount, then dispose", () =>
+	recoverBinding((store) => {
+		let snapshot: unknown;
+		const off = queryStore(store).subscribe((v) => {
+			snapshot = v;
+		});
+		const other = queryStore(store).subscribe(() => {});
+		return {
+			snapshot: () => snapshot,
+			unmount: () => {
+				off();
+				other();
+			},
+		};
+	}));
+test("a synchronous change from the initial subscriber callback is visible", async () => {
+	const { store, send } = fake();
+	const keep = store.subscribe(() => {});
+	await wait();
+	const seen: number[] = [];
+	const off = queryStore(store).subscribe((s) => {
+		if (s.status !== "success") return;
+		seen.push(s.data[0]!.n);
+		if (seen.length === 1) send("UPDATE", { id: "a", n: 2 });
+	});
+	off();
+	keep();
+	expect(seen).toEqual([1, 2]);
 });

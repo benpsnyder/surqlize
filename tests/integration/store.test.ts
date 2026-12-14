@@ -1,5 +1,12 @@
-import { describe, expect, test } from "bun:test";
-import { createStore, orm, type QueryStore, t, table } from "../../src";
+import { describe, expect, spyOn, test } from "bun:test";
+import {
+	createStore,
+	orm,
+	type QueryStore,
+	SelectQuery,
+	t,
+	table,
+} from "../../src";
 import { connectSurreal, surrealUrl } from "../helpers/db";
 import { startProxy } from "../helpers/proxy";
 import { ENGINE_LACKS, serverTest, withTestDb } from "./setup";
@@ -170,6 +177,7 @@ describe("Store (integration)", () => {
 					namespace: await surreal.namespace(),
 					database: await surreal.database(),
 				});
+				const reads = spyOn(SelectQuery.prototype, "execute");
 				try {
 					const db = orm(flaky, task);
 					const store = createStore(db, { idleMs: 20, debounceMs: 10 });
@@ -181,6 +189,8 @@ describe("Store (integration)", () => {
 					const stop = all.subscribe(() => {});
 					await waitFor(() => titles(all).join() === "A");
 
+					const initial = reads.mock.calls.length;
+					expect(initial).toBe(1);
 					proxy.sever();
 					await waitFor(
 						async () => (await flaky.status()) !== "connected",
@@ -202,6 +212,8 @@ describe("Store (integration)", () => {
 						15_000,
 						"the re-read",
 					);
+					await Bun.sleep(100);
+					expect(reads.mock.calls.length - initial).toBe(1);
 					const snap = all.getSnapshot();
 					expect(snap.status === "success" && snap.stale).toBe(false);
 
@@ -215,7 +227,9 @@ describe("Store (integration)", () => {
 						"a later change",
 					);
 					stop();
+					await store.close();
 				} finally {
+					reads.mockRestore();
 					await flaky.close();
 				}
 			} finally {

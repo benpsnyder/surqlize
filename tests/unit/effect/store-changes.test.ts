@@ -14,7 +14,7 @@ import { storeChanges } from "../../../src/effect";
 
 type Row = { id: string; n: number };
 
-function fake() {
+function fake(registerStop?: QueryStoreDeps<Row>["registerStop"]) {
 	const state = {
 		rows: [{ id: "a", n: 1 }] as Row[],
 		handler: undefined as ((m: LiveMessage<Row>) => void) | undefined,
@@ -22,6 +22,7 @@ function fake() {
 	};
 	const deps: QueryStoreDeps<Row> = {
 		mode: "direct",
+		registerStop,
 		idleMs: 5,
 		debounceMs: 1,
 		keyOf: (row) => row.id,
@@ -91,4 +92,26 @@ describe("storeChanges", () => {
 		await new Promise((resolve) => setTimeout(resolve, 30));
 		expect(state.stops).toBe(1);
 	});
+});
+
+test("retiring the installation completes a running snapshot stream", async () => {
+	let retire = () => {};
+	const { store, state } = fake((stop) => {
+		retire = stop;
+	});
+	const ready = Promise.withResolvers<void>();
+	const done = Effect.runPromise(
+		storeChanges(store).pipe(
+			Stream.runForEach((snapshot) =>
+				Effect.sync(() => {
+					if (snapshot.status === "success") ready.resolve();
+				}),
+			),
+		),
+	);
+	await ready.promise;
+	retire();
+	await done;
+	expect(state.stops).toBe(1);
+	expect(store.getSnapshot().status).toBe("loading");
 });

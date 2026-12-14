@@ -1,4 +1,5 @@
 import type { Orm } from "../schema/orm";
+import { followSnapshot } from "../store/follow";
 // Types only: this entry must not pull a second copy of the store into a bundle.
 import type {
 	OutboxOp,
@@ -57,8 +58,7 @@ export function queryStore<T>(
 				run(SKIPPED);
 				return () => {};
 			}
-			run(query.getSnapshot());
-			return query.subscribe(() => run(query.getSnapshot()));
+			return followSnapshot(query, run);
 		},
 	};
 }
@@ -76,8 +76,7 @@ export function pendingStore(
 				run(NO_OPS);
 				return () => {};
 			}
-			run(store.pending.getSnapshot());
-			return store.pending.subscribe(() => run(store.pending.getSnapshot()));
+			return followSnapshot(store.pending, run);
 		},
 	};
 }

@@ -419,6 +419,35 @@ export class SelectQuery<
 		}
 	}
 
+	/** Can a whole-row write answer replace a result without losing its shape? */
+	get storeRow(): "whole" | "fetched" | "projected" {
+		if (this._fetch?.length) return "fetched";
+		return this._entry || this._split?.length || this._groupBy
+			? "projected"
+			: "whole";
+	}
+
+	/** Provenance for plain, top-level projected fields. An output alias
+	 * alone cannot identify which field a write changed or cleared. */
+	get storeProjection(): ReadonlyMap<string, string> | undefined {
+		if (!this._entryFields || this._split?.length || this._groupBy)
+			return undefined;
+		const id = this[__ctx].id;
+		const bare = displayContext({ contextId: id, bareRowsOf: id });
+		const names = new Map(
+			Object.keys(resolveSubjectSchema(this[__ctx].orm, this.tb).schema).map(
+				(name) => [escapeIdent(name), name],
+			),
+		);
+		const result = new Map<string, string>();
+		for (const [alias, field] of this._entryFields) {
+			if (!isFieldPath(field)) continue;
+			const source = names.get(field[__display](bare));
+			if (source !== undefined) result.set(alias, source);
+		}
+		return result;
+	}
+
 	get entry(): E {
 		// A return projection (`_entry`) defines the query's result shape, so it
 		// must take precedence over the fetch-resolved schema when both are set —

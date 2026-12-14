@@ -119,6 +119,12 @@ describe("QueryStore", () => {
 		send("UPDATE", { id: "a", n: 2 });
 		send("DELETE", { id: "b", n: 1 });
 		send("CREATE", { id: "c", n: 9 });
+		// The first read already holds its earlier snapshot. A second read
+		// observes these same three committed changes.
+		state.rows = [
+			{ id: "a", n: 2 },
+			{ id: "c", n: 9 },
+		];
 		release();
 		await tick();
 		expect(data(store)).toEqual([
@@ -473,4 +479,398 @@ describe("QueryStore over Effects", () => {
 		]);
 		expect(fetches).toBeGreaterThanOrEqual(2);
 	});
+});
+
+describe("snapshot ownership", () => {
+	test("a quiet reconnect supersedes an outstanding read and ignores its late result", async () => {
+		const { state, store } = fake();
+		const gate = Promise.withResolvers<void>();
+		state.rows = [{ id: "a", n: 1 }];
+		state.gate = gate.promise;
+		const off = store.subscribe(() => {});
+		await tick();
+		state.connection?.("disconnected");
+		state.rows = [{ id: "a", n: 2 }];
+		state.gate = undefined;
+		state.connection?.("connected");
+		await tick();
+		const during = store.getSnapshot();
+		gate.resolve();
+		await tick();
+		off();
+		expect(during).toMatchObject({
+			status: "success",
+			stale: false,
+			data: [{ id: "a", n: 2 }],
+		});
+		expect(state.fetches).toBe(2);
+		expect(store.getSnapshot()).toEqual(during);
+	});
+	test("a load completing offline cannot clear staleness or consume the reconnect", async () => {
+		const { state, store } = fake();
+		state.rows = [{ id: "a", n: 1 }];
+		const off = store.subscribe(() => {});
+		await tick();
+		const gate = Promise.withResolvers<void>();
+		state.gate = gate.promise;
+		const read = store.refetch();
+		await tick();
+		state.connection?.("disconnected");
+		gate.resolve();
+		await read;
+		const offline = store.getSnapshot();
+		state.rows = [{ id: "a", n: 3 }];
+		state.connection?.("connected");
+		await tick();
+		off();
+		expect(offline).toMatchObject({ stale: true, reason: "disconnected" });
+		expect(data(store)[0]?.n).toBe(3);
+	});
+	test("concurrent refetch callers wait for one common result", async () => {
+		const { state, store } = fake();
+		const off = store.subscribe(() => {});
+		await tick();
+		const gate = Promise.withResolvers<void>();
+		state.gate = gate.promise;
+		const read = store.refetch();
+		let joined = false;
+		const second = store.refetch().then(() => {
+			joined = true;
+		});
+		await tick();
+		const premature = joined;
+		gate.resolve();
+		await Promise.all([read, second]);
+		off();
+		expect(premature).toBe(false);
+		expect(state.fetches).toBe(2);
+	});
+	test("an acknowledgement during a read invalidates the earlier snapshot", async () => {
+		const { state, store } = fake();
+		state.rows = [{ id: "a", n: 1 }];
+		const seen: number[] = [];
+		const off = store.subscribe(() => {
+			const snap = store.getSnapshot();
+			if (snap.status === "success") seen.push(snap.data[0]?.n ?? 0);
+		});
+		await tick();
+		seen.length = 0;
+		const gate = Promise.withResolvers<void>();
+		state.gate = gate.promise;
+		const read = store.refetch();
+		await tick();
+		state.rows = [{ id: "a", n: 2 }];
+		store.acknowledge({ key: "a", row: state.rows[0] });
+		gate.resolve();
+		await read;
+		off();
+		expect(seen).toEqual([2]);
+		expect(data(store)[0]?.n).toBe(2);
+	});
+	test("terminal loss retains the last result, ignores retired callbacks and permits a new subscription", async () => {
+		const { state, store } = fake();
+		state.rows = [{ id: "a", n: 1 }];
+		const off = store.subscribe(() => {});
+		await tick();
+		const old = state.handler;
+		old?.({ action: "KILLED" });
+		const killed = store.getSnapshot();
+		state.rows = [{ id: "a", n: 2 }];
+		await store.refetch();
+		old?.({ action: "KILLED" });
+		off();
+		expect(killed).toMatchObject({
+			status: "error",
+			reason: "killed",
+			stale: true,
+			data: [{ id: "a", n: 1 }],
+		});
+		expect(state.handler).not.toBe(old);
+		expect(data(store)[0]?.n).toBe(2);
+	});
+	test("two subscribers sharing a callback own two leases and one live source", async () => {
+		const { state, store } = fake();
+		const fn = () => {};
+		const off = store.subscribe(fn);
+		const last = store.subscribe(fn);
+		await tick();
+		off();
+		off();
+		await tick();
+		const stops = state.stops;
+		last();
+		await tick();
+		expect(stops).toBe(0);
+		expect(state.stops).toBe(1);
+		expect(state.fetches).toBe(1);
+	});
+});
+test("an idle subscription releases the signal of a read still pending", async () => {
+	const pending = Promise.withResolvers<void>();
+	let aborted = false;
+	const { store } = fake({
+		idleMs: 0,
+		fetch: (signal) =>
+			new Promise((resolve) => {
+				signal.addEventListener("abort", () => {
+					aborted = true;
+					resolve([]);
+				});
+				pending.resolve();
+			}),
+	});
+	const off = store.subscribe(() => {});
+	await pending.promise;
+	off();
+	await tick();
+	expect(aborted).toBe(true);
+	expect(store.getSnapshot().status).toBe("loading");
+});
+test("gap bursts recover keyless projections and terminal failures retain the last good view", async () => {
+	let signal: (s: import("../../../src").LiveSignal) => void = () => {};
+	let rows = ["one", "two"];
+	let stops = 0;
+	let reads = 0;
+	const store = new QueryStore<string>({
+		mode: "refetch",
+		idleMs: 0,
+		debounceMs: 1,
+		keyOf: () => "",
+		keyOfId: String,
+		live: async (_, observe) => {
+			signal = observe;
+			return () => {
+				stops++;
+			};
+		},
+		fetch: async () => {
+			reads++;
+			return rows;
+		},
+	});
+	const off = store.subscribe(() => {});
+	await tick();
+	rows = ["one", "two", "three"];
+	signal({ reason: "gap" });
+	signal({ reason: "gap" });
+	expect(store.getSnapshot()).toMatchObject({
+		stale: true,
+		reason: "gap",
+		data: ["one", "two"],
+	});
+	await tick();
+	expect(reads).toBe(2);
+	for (const reason of ["overflow", "source", "ended"] as const) {
+		const error = new Error("offline test");
+		signal({ reason, error });
+		expect(store.getSnapshot()).toMatchObject({
+			status: "error",
+			reason,
+			stale: true,
+			data: rows,
+		});
+		await store.refetch();
+		expect(store.getSnapshot()).toMatchObject({
+			status: "success",
+			stale: false,
+			data: rows,
+		});
+	}
+	off();
+	await tick();
+	expect(stops).toBe(4);
+});
+test("a delayed notification cannot replace a newer first snapshot", async () => {
+	const { store, state, send } = fake();
+	const gate = Promise.withResolvers<void>();
+	state.gate = gate.promise;
+	state.rows = [{ id: "a", n: 3 }];
+	const seen: number[] = [];
+	const off = store.subscribe(() => {
+		const snap = store.getSnapshot();
+		if (snap.status === "success") seen.push(snap.data[0]?.n ?? -1);
+	});
+	await tick();
+	send("UPDATE", { id: "a", n: 2 });
+	gate.resolve();
+	await tick();
+	off();
+	expect(seen).toEqual([3]);
+	expect(state.fetches).toBe(2);
+});
+
+test("repeated GAP keeps one stale snapshot while still invalidating an in-flight refresh", async () => {
+	let connection: (state: ConnectionSignal) => void = () => {};
+	let gap = () => {};
+	let overlay = () => {};
+	let pending: string[] = [];
+	const reads: string[] = [];
+	const entered = Promise.withResolvers<void>();
+	const resume = Promise.withResolvers<void>();
+	const first = Promise.withResolvers<void>();
+	const last = Promise.withResolvers<void>();
+	const store = new QueryStore<string>({
+		mode: "refetch",
+		idleMs: 0,
+		debounceMs: 0,
+		managedRestart: true,
+		keyOf: String,
+		keyOfId: String,
+		onConnection: (listen) => {
+			connection = listen;
+			return () => {};
+		},
+		live: async (_, notify) => {
+			gap = () => notify({ reason: "gap" });
+			return () => {};
+		},
+		overlay: {
+			apply: (rows) => [...rows, ...pending],
+			subscribe: (listen) => {
+				overlay = listen;
+				return () => {};
+			},
+		},
+		fetch: async () => {
+			const value =
+				["before", "superseded", "after"][reads.length] ?? "unexpected";
+			reads.push(value);
+			if (value === "superseded") {
+				entered.resolve();
+				await resume.promise;
+			}
+			return [value];
+		},
+	});
+	const changes: string[] = [];
+	const stop = store.subscribe(() => {
+		const value = store.getSnapshot();
+		if (value.status !== "success") return;
+		changes.push([value.reason ?? "current", ...value.data].join(":"));
+		if (!value.stale) (value.data[0] === "before" ? first : last).resolve();
+	});
+	try {
+		await first.promise;
+		connection("disconnected");
+		connection("connected");
+		gap();
+		const original = store.getSnapshot();
+		for (let i = 0; i < 31; i++) gap();
+		expect(store.getSnapshot()).toBe(original);
+		pending = ["local"];
+		overlay();
+		const changed = store.getSnapshot();
+		expect(changed).toMatchObject({
+			stale: true,
+			reason: "gap",
+			data: ["before", "local"],
+		});
+		await entered.promise;
+		gap();
+		expect(store.getSnapshot()).toBe(changed);
+		resume.resolve();
+		await last.promise;
+		expect(reads).toEqual(["before", "superseded", "after"]);
+		expect(changes).toEqual([
+			"current:before",
+			"disconnected:before",
+			"gap:before",
+			"gap:before:local",
+			"current:after:local",
+		]);
+	} finally {
+		resume.resolve();
+		stop();
+	}
+});
+
+test("refresh errors survive overlay changes and a failed restart keeps the last projection", async () => {
+	let overlay = () => {};
+	const { store, state } = fake({
+		mode: "refetch",
+		overlay: {
+			apply: (rows) => rows,
+			subscribe: (listener) => {
+				overlay = listener;
+				return () => {};
+			},
+		},
+	});
+	state.rows = [
+		{ id: "a", n: 1 },
+		{ id: "b", n: 2 },
+	];
+	const off = store.subscribe(() => {});
+	await tick();
+	state.failNext = true;
+	await store.refetch();
+	const failed = store.getSnapshot();
+	if (failed.status !== "success") throw new Error("missing projection");
+	expect(failed.error).toBeInstanceOf(Error);
+	overlay();
+	expect(store.getSnapshot()).toMatchObject({
+		stale: true,
+		error: failed.error,
+		data: state.rows,
+	});
+	state.handler?.({ action: "KILLED" });
+	state.failNext = true;
+	await store.refetch();
+	expect(store.getSnapshot()).toMatchObject({
+		stale: true,
+		data: state.rows,
+		error: new Error("boom"),
+	});
+	await store.refetch();
+	expect(store.getSnapshot()).toEqual({
+		status: "success",
+		stale: false,
+		data: state.rows,
+	});
+	off();
+});
+
+test("only overlapping keys need a new read and live bursts reuse the pending index", async () => {
+	let indexReads = 0;
+	let settle = () => {};
+	const keys = new Set(["a", "b"]);
+	const { state, store, send } = fake({
+		overlay: {
+			pendingKeys: () => {
+				indexReads++;
+				return keys;
+			},
+			apply: (rows) => rows,
+			subscribe: (listener) => {
+				settle = listener;
+				return () => {};
+			},
+		},
+	});
+	state.rows = [{ id: "a", n: 0 }];
+	const off = store.subscribe(() => {});
+	await tick();
+	for (let i = 1; i <= 100; i++) send("UPDATE", { id: "a", n: i });
+	expect(indexReads).toBe(1);
+	keys.delete("a");
+	state.rows = [{ id: "a", n: 100 }];
+	store.acknowledge({ key: "a", row: { id: "a", n: 1 } });
+	settle();
+	expect(store.getSnapshot()).toMatchObject({ data: state.rows, stale: true });
+	await tick();
+	expect(state.fetches).toBe(2);
+	expect(store.getSnapshot()).toMatchObject({ data: state.rows, stale: false });
+	keys.add("c");
+	settle();
+	send("UPDATE", { id: "a", n: 101 });
+	keys.delete("c");
+	store.acknowledge({ key: "c", row: { id: "c", n: 3 } });
+	settle();
+	await tick();
+	expect(state.fetches).toBe(2);
+	expect(data(store)).toEqual([
+		{ id: "a", n: 101 },
+		{ id: "c", n: 3 },
+	]);
+	off();
 });

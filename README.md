@@ -38,7 +38,7 @@ A type-safe TypeScript ORM for SurrealDB that provides full type inference, a fl
 
 ## surqlize 1.0 alpha
 
-This fork proposes surqlize 1.0 on the Effect-native `surrealdb` SDK. The alpha.7 candidate uses SDK 3.0.0-alpha.10. See [Installation](#installation) for package refs and [the roadmap](v1/ROADMAP.md) for remaining work.
+This fork proposes surqlize 1.0 on the Effect-native `surrealdb` SDK. Alpha.8 uses SDK 3.0.0-alpha.11. See [Installation](#installation) for package refs and [the roadmap](v1/ROADMAP.md) for remaining work.
 
 What changed for you, coming from surqlize on `surrealdb` 2.x (each change, with a before and after, is in [`MIGRATING.md`](MIGRATING.md)):
 
@@ -66,28 +66,28 @@ The query builder and the schema work as they did. Three things differ, each in 
 
 ## Installation
 
-The examples target the alpha.7 package tag. Until the tag exists, test the candidate from a local build with `bun ci` and `bun scripts/check-consumers.ts`. The script packs the build and checks it from temporary projects with and without the optional peers.
+The examples target the alpha.8 package tag. Test a local build with `bun ci` and `bun scripts/check-consumers.ts`. The script packs the build and checks it from temporary projects with and without the optional peers.
 
 surqlize 1.0 and the `surrealdb` 3.0 SDK are not on npm. Each installs from git, from a package ref: a tag whose commit holds only the built package, with no scripts and no development dependencies. Neither needs a build step or a build allowance.
 
 | Package | From |
 | --- | --- |
-| `surqlize` | `github:benpsnyder/surqlize#surqlize-1.0.0-alpha.7` |
-| `surrealdb` | `github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.10` |
+| `surqlize` | `github:benpsnyder/surqlize#surqlize-1.0.0-alpha.8` |
+| `surrealdb` | `github:benpsnyder/surrealdb.js#61cd2b947dbab87ba2cfd71e63f514f4bfc0c975` |
 | `effect` | npm, `^4.1.7` |
-| `@surrealdb/node`, the embedded engine, if you use it | `github:benpsnyder/surrealdb.js#surrealdb-node-4.1.0` |
+| `@surrealdb/node`, the embedded engine, if you use it | `github:benpsnyder/surrealdb.js#23fed1e999378a4051fbaa0890d2bdad2530ed7a` |
 | `@surrealdb/node-native`, the engine's native addon | npm, `4.0.2` |
-| `effect-surrealkit`, for `surqlize/surrealkit`, if you use it | `github:benpsnyder/surrealkit#effect-surrealkit-1.0.0-rc.9` |
+| `effect-surrealkit`, for `surqlize/surrealkit`, if you use it | `github:benpsnyder/surrealkit#ec8920d57e7bc91050920f9cd93eb09061121ad7` |
 
 ### Bun
 
 ```bash
-bun add surqlize@github:benpsnyder/surqlize#surqlize-1.0.0-alpha.7 \
-  surrealdb@github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.10 \
+bun add surqlize@github:benpsnyder/surqlize#surqlize-1.0.0-alpha.8 \
+  surrealdb@github:benpsnyder/surrealdb.js#61cd2b947dbab87ba2cfd71e63f514f4bfc0c975 \
   effect@^4.1.7
 
 # The embedded engine, if you use it
-bun add @surrealdb/node@github:benpsnyder/surrealdb.js#surrealdb-node-4.1.0 \
+bun add @surrealdb/node@github:benpsnyder/surrealdb.js#23fed1e999378a4051fbaa0890d2bdad2530ed7a \
   @surrealdb/node-native@4.0.2
 ```
 
@@ -103,10 +103,10 @@ packages:
 
 catalogs:
   surreal:
-    surqlize: github:benpsnyder/surqlize#surqlize-1.0.0-alpha.7
-    surrealdb: github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.10
+    surqlize: github:benpsnyder/surqlize#surqlize-1.0.0-alpha.8
+    surrealdb: github:benpsnyder/surrealdb.js#61cd2b947dbab87ba2cfd71e63f514f4bfc0c975
     effect: ^4.1.7
-    "@surrealdb/node": github:benpsnyder/surrealdb.js#surrealdb-node-4.1.0
+    "@surrealdb/node": github:benpsnyder/surrealdb.js#23fed1e999378a4051fbaa0890d2bdad2530ed7a
     "@surrealdb/node-native": 4.0.2
 ```
 
@@ -138,7 +138,7 @@ A package ref is made from a commit with `bun run package-ref <commit> [--tag <n
   features degrade or are unavailable on older servers; for example, filtering
   or projecting a live query relies on query parameters that require **server ≥
   3.0** (`FETCH` requires ≥ 2.2.0).
-- **`surrealdb` JavaScript SDK 3.0 (`^3.0.0-alpha.10`)** and **`effect`
+- **`surrealdb` JavaScript SDK 3.0 (`^3.0.0-alpha.11`)** and **`effect`
   `^4.1.7`**, its peer — both declared as peer dependencies, so install them
   alongside surqlize. (The SDK and the server are versioned independently.)
 - **TypeScript 5.9 or later** with strict checking, matching the SDK's minimum. CI also exercises the TypeScript 7.1 beta and release candidate. The beta is an admitted peer. CI runs the release candidate as an external compiler.
@@ -207,7 +207,7 @@ type Result = t.infer<typeof query>;
 `@surrealdb/node` runs SurrealDB inside your process, in Node.js 22.19 or later, Bun or Deno, with no server. In the 3.0 client an engine is a transport layer: put `Surreal.layer` on `NodeEngine.layer({ storage })` and connect that layer. `@surrealdb/node-native` is the engine itself; 4.0.2 embeds SurrealDB 4.0.2, and installs its platform's build with no build step.
 
 ```bash
-bun add @surrealdb/node@github:benpsnyder/surrealdb.js#surrealdb-node-4.1.0 @surrealdb/node-native@4.0.2
+bun add @surrealdb/node@github:benpsnyder/surrealdb.js#23fed1e999378a4051fbaa0890d2bdad2530ed7a @surrealdb/node-native@4.0.2
 ```
 
 ```typescript
@@ -1351,7 +1351,7 @@ Malformed input fails with `DocumentError`. Unsupported features produce a singl
 
 See [the standalone checked application](examples/checked-store/README.md) for both APIs on one SDK connection. It starts from a single authored schema, maps a real query file, checks the live catalog and exercises the inferred projection, commit and rollback.
 
-Use the rc.9 emitter alongside SDK alpha.10. A generated table carries its key codec, so a tuple must have the declared length and element types. Named components may be supplied as an object in either order. A caller that reads with limited field permissions can choose `fromStore(store, { visibility: "visible", serverVersion: await client.version() })`. The default expects all selected fields. Nested restricted fields require a verified server from 3.1.6. See [the migration guide](MIGRATING.md#from-100-alpha5) for the legacy fallback, projection order and stored-write compatibility.
+Use the rc.10 emitter alongside SDK alpha.11. A generated table carries its key codec, so a tuple must have the declared length and element types. Named components may be supplied as an object in either order. A caller that reads with limited field permissions can choose `fromStore(store, { visibility: "visible", serverVersion: await client.version() })`. The default expects all selected fields. Nested restricted fields require a verified server from 3.1.6. See [the migration guide](MIGRATING.md#from-100-alpha5) for the legacy fallback, projection order and stored-write compatibility.
 
 [SurrealKit](https://github.com/surrealdb/surrealkit) keeps a project's schema in `.surql` files, and effect-surrealkit emits a module of table descriptors from what the database holds once they are applied. `surqlize/surrealkit` builds surqlize tables from that module, so no field is written twice, and runs effect-surrealkit's statements and surqlize's queries in one transaction. It needs `effect-surrealkit` 1.0.0-rc.8 or later, an optional peer. Why the schema lives on SurrealKit's side: [v1/COMPOSITION.md](v1/COMPOSITION.md).
 
@@ -1600,9 +1600,11 @@ const stop = await db
   .where((user) => user.age.gte(18))
   .subscribe((msg) => console.log(msg.action, msg.value));
 
-// later
-stop();
+// later, before closing the connection
+await stop.close();
 ```
+
+Calling `stop()` still begins cleanup synchronously. If you need to wait for cleanup, `stop.close()` can also be called after `stop()`. Pass an optional second callback to `subscribe` to receive registration gaps, stream completion, overflow and source failures separately from record changes.
 
 ### Reconnecting
 
@@ -1936,17 +1938,18 @@ const stop = open.subscribe(() => render(open.getSnapshot()));
 A snapshot is one of:
 
 - `{ status: "loading" }` until the first result arrives
-- `{ status: "success", data, stale }`, where `stale` is `true` while the connection is down
-- `{ status: "error", error }` if loading failed or the server killed the subscription. Call `open.refetch()` to try again.
+- `{ status: "success", data, stale }`, where `stale` signals that the data may have changed. See `reason` for a disconnect, registration gap or pending refresh. A failed refresh includes its `error` until a successful read. Local edits alone cannot clear the error.
+- `{ status: "error", error }` if loading failed or live delivery ended. When available the last valid view remains in `data` with `stale: true`. Check `reason` for `killed`, `ended`, `source` or `overflow`. Call `open.refetch()` to try again.
 
 `getSnapshot()` returns the same object until something changes.
 
-- **Sharing.** Asking for the same query again returns the same store, so every component that shows it shares one live subscription. Two queries share a store when their text and the values they bind are equal: a `Set` and an array of the same items, or two byte arrays with different content, do not. An instance of a class that has no SurrealQL form of its own is compared by its class name only, so two instances of it with different data share a store. The store starts with its first subscriber and stops shortly after the last one leaves (`idleMs`, 100 ms by default), so a component that unmounts and mounts again straight away does not restart it.
-- **No lost changes.** The store registers the live query before it reads, and applies the notifications that arrived in the meantime on top of the result.
-- **Stores for a short scope.** A store listens to the connection and retries the writes it could not send until it is disposed. A store made for one request, or one test, should end with `store.dispose()`, which also stops every running query, subscribed or not. A write that is on its way ends as the database answers, but nothing is sent or retried after it, and the writes that are still waiting stay in their storage.
+- **Sharing.** Asking for the same query again returns the same store, so every component that shows it shares one live subscription. Queries on one installation share a view when the mode, text, bound values and optional sort function identity agree. For example, a `Set` and an array of the same items, or two byte arrays with different content, do not. An instance of a class that has no SurrealQL form of its own is compared by its class name only, so two instances of it with different data share a store. The store starts with its first subscriber and stops shortly after the last one leaves (`idleMs`, 100 ms by default), so a component that unmounts and mounts again straight away does not restart it.
+- **Snapshot order.** The store subscribes before reading. A notification during a read invalidates that answer and requests a fresh snapshot. Concurrent callers of `refetch()` share the active refresh.
+- **Installation lifetime.** Make a new store for each session, principal and client installation. Pass `{ lifetime: controller.signal }` and abort the controller before switching. This discards the previous view immediately, even on a quiet table. Disposal also notifies pending subscribers with an empty list and hides unresolved operations. Open the same durable queue in a new store with the correct owner to inspect them. A stable `outboxScope` also guards read and publication boundaries but its `current()` function cannot notify idle subscribers by itself.
+- **Stores for a short scope.** A store listens to the connection and retries the writes it could not send until it is disposed. A store made for one request, or one test, should end with `await store.close()` before closing its client. This disposes the store and waits for pending live registrations and cleanup. `store.dispose()` starts that work synchronously. A write that is on its way ends as the database answers, but nothing is sent or retried after it, and the writes that are still waiting stay in their storage.
 - **Signing in first.** If the connection has to be authenticated before the store touches the database, pass `gate`, a function that returns a promise: `createStore(db, { gate: () => signIn() })`. The store calls it the first time something needs the connection (the first subscriber of a query, a write, or `refetch()`), never when the store is made, and not again once it has resolved. Until then it registers no live query, reads nothing and sends no write. A write made meanwhile is queued and shown at once, and a write kept in `storage` from an earlier session is sent after the gate resolves, not anonymously before it. A write kept in `storage` does not call the gate by itself: it waits for the first subscriber, write or `refetch()`. If the gate rejects, queries report the error and writes stay queued; the next write, `refetch()`, or subscriber of a query that is not running calls it again. A query that failed to start is started over by `refetch()` or by a new subscriber, which registers its live query and shows local writes again.
-- **Reconnects.** A live subscription does not replay the changes made while the connection was down. When it returns, the store reads the query again. Pass `{ connection }` to `createStore()` if your ORM is built on a session rather than on a `SurrealClient`, whose `statusChanges()` the store follows.
-- **Filtered queries.** SurrealDB sends no notification when an update makes a record stop matching a live query's `WHERE`, so a filtered result cannot be kept current from notifications alone. A query built with a callback (filter, order, limit, projection, `FETCH`) therefore subscribes to the whole table and runs again, after `debounceMs` (20 by default), whenever the table changes. A query without a callback applies each notification as it arrives, and takes an optional `sort` function.
+- **Reconnects.** A live subscription does not replay the changes made while the connection was down. The native client waits for the managed replacement registration’s GAP signal before refreshing, including when no records change. Pass `{ connection }` to `createStore()` if your ORM is built on a session rather than on a `SurrealClient`, whose `statusChanges()` the store follows.
+- **Filtered queries.** SurrealDB sends no notification when an update makes a record stop matching a live query's `WHERE`, so a filtered result cannot be kept current from notifications alone. A query built with a callback (filter, order, limit, projection, `FETCH`) therefore subscribes to the whole table and runs again, after `debounceMs` (20 by default), whenever the table changes. A query without a callback applies notifications directly unless the table fetches links by default. It accepts an optional `sort` function.
 
 ### Optimistic and offline writes
 
@@ -1963,7 +1966,7 @@ await committed; // the stored record, once the database has accepted the write
 ```
 
 - **The id is known at once.** `create()` generates a record id unless you pass `{ id }`, so the record can be used before the database has seen it.
-- **Shown on top of the database's state.** Pending writes are applied to the result of each query of the table. When the database accepts a write, its answer replaces the pending write in the result, so nothing flickers when the live notification for it arrives. See [Filtered queries](#filtered-queries-and-local-writes) for how a write enters or leaves a filtered result.
+- **Shown on top of the database's state.** Pending writes are applied to the result of each query of the table. An acknowledgement normally replaces the pending write with the accepted record. When a live change to the same key overlaps the write, a direct query checks the result with a fresh read. It keeps the last update or deletion it applied. During a read, notifications invalidate the snapshot and the store keeps its previous confirmed view. The view stays stale until a read succeeds. See [Filtered queries](#filtered-queries-and-local-writes) for how a write enters or leaves a filtered result.
 - **A refusal is taken back.** If the database refuses a write (a failed assertion, a missing record for an update, a permissions error), the change disappears from the results and `committed` rejects with the error.
 - **Retry requires evidence.** A write that the SDK could not send can retry with backoff, as can a structured transaction conflict. An operation whose outcome is uncertain stays in the queue. Later writes to the same record wait behind it. Other records can proceed. Use `store.pending.subscribe` with `getSnapshot()` for the optimistic list.
 - **Merging.** The private memory queue combines unsent updates to a handwritten table by top-level field. Assigning a nested object replaces the earlier assignment. IndexedDB can combine consecutive unsent edits from this store only while the original entry is still the last row, its revision matches and the operation is available. It checks these conditions atomically. An edit restored from another store, a contended write and a generated input stay separate. An attempted write never absorbs an edit.
@@ -1992,9 +1995,7 @@ The store does not guess when it cannot be sure, and leaves the result as the da
 
 A record that left the result and is updated back to matching is not shown until the database reports it, because the client holds only the fields of the write, not the whole record.
 
-When the database accepts a write, a query that is not a plain filter (a projection, `LIMIT`, `START` or a callback filter) keeps the keys of its rows. The answer updates the fields a row already has and adds none, so a written field shows at once, a computed column keeps its last value until the query reads again, and a field the query did not select does not appear once the database has accepted the write. While the write is pending, the result shows every field the write sets, including one the query did not select, and that field goes when the database accepts the write. A field the query computes or fetches under the name of a stored field shows the stored value until the query reads again. A row of a projection that leaves out `id` belongs to no write, so a pending write leaves it as the database reported it until the query reads again.
-
-Known limitation: a field that a write clears to `NONE` is left out of the database's answer. A query that is not a plain filter (a projection that selects the field, `LIMIT`, `START`, `FETCH`, or a callback filter) then shows the field's old value from the moment the database accepts the write until the query reads again. The field is absent while the write is pending, and absent again once the query has read. A plain filter replaces its rows with the answer and is not affected.
+Acknowledging a write invalidates any filtered, ordered or projected result for that table, even if its live notification never arrives. Whole rows take the returned record, including the removal of an optional field cleared to `NONE`. For top-level object projections, the store follows plain selected field names through aliases. Computed values and fetched objects keep their last server shape until the refresh. Rows without an `id` cannot be matched to a write and stay distinct. During a pending write the optimistic view may still show fields outside the projection.
 
 By default pending writes are kept in memory, so they survive a dropped connection but not a reload. To keep them across reloads, pass an IndexedDB store, and wait for `store.ready` before relying on them:
 

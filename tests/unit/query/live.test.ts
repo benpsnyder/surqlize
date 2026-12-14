@@ -427,6 +427,45 @@ describe("LIVE SELECT registration", () => {
 		expect(sub.isAlive).toBe(false);
 	});
 
+	test("a separate control observer sees GAP before records, then overflow or a source failure", async () => {
+		for (const error of [
+			new SurrealLiveClosedError({ reason: "overflow", cause: undefined }),
+			new Error("source stopped"),
+		]) {
+			const id = new RecordId("user", "a");
+			const sub = new LiveSubscription(
+				sdkSubscription(
+					[{ action: "GAP" }, { action: "UPDATE", id, value: 1 }],
+					error,
+				),
+				(value) => value,
+				LiveQueryId("q1"),
+				true,
+			);
+			const seen: unknown[] = [];
+			const done = Promise.withResolvers<void>();
+			const stop = sub.subscribe(
+				(message) => seen.push(message.action),
+				(signal) => {
+					seen.push(signal);
+					if (signal.reason !== "gap") done.resolve();
+				},
+			);
+			await done.promise;
+			stop();
+			await sub.kill();
+			expect(seen).toEqual([
+				{ reason: "gap" },
+				"UPDATE",
+				{
+					reason:
+						error instanceof SurrealLiveClosedError ? "overflow" : "source",
+					error,
+				},
+			]);
+		}
+	});
+
 	test("stop() does not leave an unhandled rejection when kill() fails", async () => {
 		const unhandled: unknown[] = [];
 		const onUnhandled = (reason: unknown) => unhandled.push(reason);

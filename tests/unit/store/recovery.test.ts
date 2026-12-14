@@ -102,6 +102,10 @@ test("legacy entries require an explicit owner and persist one review identity",
 	const issue = migrated.outbox.unresolved()[0]!;
 	expect(issue.reason).toBe("legacy");
 	migrated.outbox.dispose();
+	expect(migrated.outbox.unresolved()).toEqual([]);
+	await expect(
+		migrated.outbox.resolve(issue, { decision: "discard" }),
+	).rejects.toThrow("scope changed");
 	const other = queue(lost, storage, { key: "b", current: () => "b" });
 	await other.outbox.ready;
 	expect(other.outbox.getSnapshot()).toEqual([]);

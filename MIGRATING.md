@@ -1,14 +1,50 @@
 # Migrating from surqlize 0.1 to 1.0
 
-This guide is for a project that uses surqlize 0.1 on the `surrealdb` 2.x SDK and moves to surqlize 1.0, which runs on the `surrealdb` 3.0 SDK (`3.0.0-alpha.10`). surqlize 1.0 is in alpha. It is a proposal on a fork, not a SurrealDB release.
+This guide is for a project that uses surqlize 0.1 on the `surrealdb` 2.x SDK and moves to surqlize 1.0, which runs on the `surrealdb` 3.0 SDK (`3.0.0-alpha.11`). surqlize 1.0 is in alpha. It is a proposal on a fork, not a SurrealDB release.
 
 The schema (`table`, `edge`, `t.*`) and the query builder (`db.select()`, `db.create()`, `.where()`, `.return()` and the rest) work as they did. What changes is the connection you give `orm()`, and the parts of surqlize that touch the SDK. Each section below names one change, with a "Before" (surqlize 0.1 on `surrealdb` 2.x) and an "After" (surqlize 1.0 on `surrealdb` 3.0).
 
-This guide covers what surqlize users meet. For every 2.x call of the SDK itself and its 3.0 form, see [the SDK's MIGRATING.md](https://github.com/benpsnyder/surrealdb.js/blob/v3-effect-alpha.10/MIGRATING.md).
+This guide covers what surqlize users meet. For every 2.x call of the SDK itself and its 3.0 form, see [the SDK's MIGRATING.md](https://github.com/benpsnyder/surrealdb.js/blob/v3-effect-alpha.11/MIGRATING.md).
+
+## Live views and the 0.1 return test
+
+Keep one store per authenticated client and installation. A pending read
+can outlive a view. Await `store.close()` before releasing the client,
+and `stop.close()` to finish a live subscription's cleanup. A stale view
+can still display its last good projection while it waits for a fresh
+snapshot. Check the reason before relying on the current data.
+
+The [checked-store example](examples/checked-store/README.md#start-with-an-existing-row)
+runs the old JavaScript packages and both current APIs against one
+disposable database. It also records the declaration limitation in the
+original published 0.1.0 package. Preserve a matched backup when changing
+the schema, migration history or queued writes.
+
+## From 1.0.0-alpha.7
+
+Install SDK alpha.11 and regenerate Kit modules with rc.10. Keep the
+previous lockfile and generated modules together. Before switching back
+to alpha.7, reconcile pending writes and restore its SDK alpha.10 and
+Kit rc.9 pins. Verify the restored catalog and queue before reopening
+the application.
+
+A disposed store now exposes an empty `pending.getSnapshot()` and
+`pending.unresolved()`. Active listeners receive the empty view once.
+An empty list after disposal gives no information about delivery. Keep
+the write receipt for an operation already in flight. To inspect or
+reconcile durable writes, open the same storage and scope under the
+original owner in a new store and await `store.ready`.
+
+Treat `stale: true` as a request to wait for a fresh result. A newer
+live edit or deletion can arrive while the outbox is clearing a write.
+The direct view keeps the last change it applied and schedules a read.
+An event during an active read invalidates that read. Until the next
+successful read, the last confirmed projection stays visible and any
+refresh error remains available.
 
 ## From 1.0.0-alpha.6
 
-Install one SDK alpha.10 instance. When using Kit, regenerate the contracts and the manifest with rc.9. The optional adapter marks imported tables as externally managed. Apply their definitions through Kit. To transfer ownership, review the complete document with `handoffSchema` and test both owners separately on fresh databases. Any reported loss stops conversion. See the [standalone application](examples/checked-store/README.md).
+Install one SDK alpha.11 instance. When using Kit, regenerate the contracts and the manifest with rc.10. The optional adapter marks imported tables as externally managed. Apply their definitions through Kit. To transfer ownership, review the complete document with `handoffSchema` and test both owners separately on fresh databases. Any reported loss stops conversion. See the [standalone application](examples/checked-store/README.md).
 
 For a Kit-owned transaction use `db.transactionWith(kitTransaction, body)`. Use `tx.run(query)` inside the body for ORM models. A model statement prepared against the parent can no longer be executed on a different transaction. The protocol binder can return a service-free Effect to check scope. Direct callers that inspected `statement.bind().value` must narrow the result or execute the statement through its owner. Plain projections remain composable.
 
@@ -102,7 +138,7 @@ On 4.0.2 a populated index can switch to a new analyzer in one transaction. The 
 
 ## From 1.0.0-alpha.5
 
-Upgrade the SDK and ORM together. Install SDK alpha.10 with this version of the ORM and regenerate any Kit modules with rc.9. Keep the previous lockfile and generated modules together if you need to return to alpha.5 and SDK alpha.7. Import the ORM and the optional adapter as ES modules so they share class identities.
+Upgrade the SDK and ORM together. Install SDK alpha.11 with this version of the ORM and regenerate any Kit modules with rc.10. Keep the previous lockfile and generated modules together if you need to return to alpha.5 and SDK alpha.7. Import the ORM and the optional adapter as ES modules so they share class identities.
 
 **Function calls.** A native function call belongs to a session. The server can execute a native call outside a transaction even when the call carries a transaction id. Replace a transaction's `tx.run(greet, [name])` with a typed statement or a query bound to that transaction. For example, with `surql` from `surrealdb`, use ``await tx.surreal.query(surql`RETURN fn::greet(${name})`)`` inside a Promise transaction. For an Effect transaction, use ``yield* tx.query(surql`RETURN fn::greet(${name})`)``. The query returns one result per statement. An old JavaScript call to the transaction method is refused before dispatch. A session can still call `db.run(greet, [name])`.
 
@@ -118,9 +154,9 @@ Upgrade the SDK and ORM together. Install SDK alpha.10 with this version of the 
 
 ## Installing
 
-The examples target the alpha.7 package once tagged. Use TypeScript 5.9 or later with strict checking. The SDK already requires that floor. Projects using 5.0 through 5.8 must upgrade their compiler. The alpha.5 fix for TS5114 lets TypeScript 7.1 check both entry points with `skipLibCheck: false`. Keep one installed copy each of the SDK and Effect. For generated tables use the matching `effect-surrealkit` rc.9 emitter and regenerate both the code and its manifest from the original schema document.
+The examples use the alpha.8 package. Use TypeScript 5.9 or later with strict checking. The SDK already requires that floor. Projects using 5.0 through 5.8 must upgrade their compiler. The alpha.5 fix for TS5114 lets TypeScript 7.1 check both entry points with `skipLibCheck: false`. Keep one installed copy each of the SDK and Effect. For generated tables use the matching `effect-surrealkit` rc.10 emitter and regenerate both the code and its manifest from the original schema document.
 
-The `surrealdb` 3.0 SDK is not on npm. Install it, and surqlize, from git package refs. Each holds the built package, so nothing is built on install. surqlize's tags have the form `surqlize-<version>`, such as `surqlize-1.0.0-alpha.7`. `effect` 4 is a peer of the SDK and of surqlize, so install it too.
+The `surrealdb` 3.0 SDK is not on npm. Install it, and surqlize, from git package refs. Each holds the built package, so nothing is built on install. surqlize's tags have the form `surqlize-<version>`, such as `surqlize-1.0.0-alpha.8`. `effect` 4 is a peer of the SDK and of surqlize, so install it too.
 
 Before:
 
@@ -136,8 +172,8 @@ Before:
 After:
 
 ```bash
-bun add surqlize@github:benpsnyder/surqlize#surqlize-1.0.0-alpha.7 \
-  surrealdb@github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.10 \
+bun add surqlize@github:benpsnyder/surqlize#surqlize-1.0.0-alpha.8 \
+  surrealdb@github:benpsnyder/surrealdb.js#61cd2b947dbab87ba2cfd71e63f514f4bfc0c975 \
   effect@^4.1.7
 ```
 
@@ -145,8 +181,8 @@ bun add surqlize@github:benpsnyder/surqlize#surqlize-1.0.0-alpha.7 \
 {
   "dependencies": {
     "effect": "^4.1.7",
-    "surqlize": "github:benpsnyder/surqlize#surqlize-1.0.0-alpha.7",
-    "surrealdb": "github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.10"
+    "surqlize": "github:benpsnyder/surqlize#surqlize-1.0.0-alpha.8",
+    "surrealdb": "github:benpsnyder/surrealdb.js#61cd2b947dbab87ba2cfd71e63f514f4bfc0c975"
   }
 }
 ```
