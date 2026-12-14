@@ -567,7 +567,7 @@ function removedAfterTables(entity: DatabaseEntity): boolean {
 	return entity.kind === "analyzer";
 }
 
-/** INFO exposes the starting value and batch size, but not the issued counter. */
+/** The text definition has the start and batch size. It cannot resume the counter. */
 export const sequenceRollback =
 	"-- A sequence counter cannot be recovered from INFO.";
 

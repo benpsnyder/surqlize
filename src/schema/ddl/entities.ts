@@ -203,7 +203,7 @@ export interface SequenceOptions {
  * bare `DEFINE SEQUENCE s` reads back as `BATCH 1000 START 0`, so omitting them
  * would leave the sequence looking permanently modified.
  *
- * Note that a sequence's current value is not exposed by `INFO FOR DB`. Dropping
+ * `INFO FOR DB` omits the next number from the text definition. Dropping
  * and recreating one silently restarts it, which is why renaming a sequence is
  * not supported.
  *

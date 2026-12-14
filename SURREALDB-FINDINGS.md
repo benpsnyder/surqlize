@@ -35,9 +35,13 @@ analyzer. The index is already present in `INFO FOR TABLE` when the server
 reports the missing default analyzer `like`. Inspect the catalog before
 repeating a failed operation. Surqlize requires an explicit analyzer.
 
-`INFO` still omits the issued position of a sequence. In the tested 3.2.6,
-3.3.5 and 4.0.2 engines, redefining only the batch size restarted the
-counter. Removing and recreating a sequence restarted it on all five lines.
+The text form of `INFO FOR DB` omitted the next sequence number on every
+line. After issuing 10 and 11, `INFO FOR DB STRUCTURE` exposed `resume: 12`
+on 3.2.6, 3.3.5 and 4.0.2, including the embedded 4.0.2 engine. The field
+was absent on 3.0.5 and 3.1.6. Both batch sizes tested, 1 and 1000, gave
+these results. Redefining only the batch size restarted the counter on
+3.2.6, 3.3.5 and 4.0.2. Removing and recreating a sequence restarted it on
+all five lines.
 See [the sequence upgrade guidance](MIGRATING.md#preserve-issued-sequence-numbers).
 
 ## The one thing to fix
@@ -228,9 +232,10 @@ another thing a tool learns by trying.
 
 ### A sequence's current value `[workaround]`
 
-`INFO FOR DB` reports a sequence's `start` and `batch`, never where the counter has
-reached. A sequence therefore cannot be recreated, and cannot be safely renamed — dropping
-and redefining silently restarts it. Surqlize refuses to rename sequences for this reason.
+The definition returned by `INFO FOR DB` reports a sequence's `start` and
+`batch`. Reusing that text to recreate the sequence restarts the counter.
+The separate structured output varies by version as described above.
+Surqlize refuses to rename existing sequences for this reason.
 
 ### Secrets, inconsistently `[workaround]`
 

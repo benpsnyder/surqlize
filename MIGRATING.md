@@ -29,7 +29,7 @@ If the connection closes during a migration or undo, the database may have commi
 
 ### Preserve issued sequence numbers
 
-Keep each existing sequence's name, `BATCH` and `START` unchanged. SurrealDB reports the starting value and batch size through `INFO` but omits the current counter. Changing the definition or recreating it can issue a number that was already used. Planning now refuses automatic changes, renames and removals of existing sequences, including removals requested with `removeMissing`.
+Keep each existing sequence's name, `BATCH` and `START` unchanged. The textual definition returned by `INFO FOR DB` contains the starting value and batch size. It omits the next number. Some releases expose a separate `resume` value in `INFO FOR DB STRUCTURE`. The migration history has no portable way to restore that value. Changing the definition or recreating it can issue a number that was already used. Planning now refuses automatic changes, renames and removals of existing sequences, including removals requested with `removeMissing`.
 
 You can still add a sequence. Put it in its own migration if you will need to undo other changes independently. Rollback stops before running any inverse that would remove or recreate a sequence, including older recorded instructions. If a change is necessary, stop writers, verify the last issued numbers against an independent record, and rehearse the change on a restored copy. Verify that the next issued number exceeds all previous ones before resuming writes.
 
