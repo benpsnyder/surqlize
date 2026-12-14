@@ -63,6 +63,11 @@ jobs:
       - name: Install dependencies
         run: bun install
 
+      - name: Check generated SurrealKit fixtures
+        run: |
+          node node_modules/effect-surrealkit/dist/cli.js --input tests/fixtures/surrealkit/example/example.v2.json --out tests/fixtures/surrealkit/example --store corpus --check
+          node node_modules/effect-surrealkit/dist/cli.js --input tests/fixtures/surrealkit/members/members.v2.json --out tests/fixtures/surrealkit/members --store members --check
+
       - name: Run TypeScript type check
         run: bun run type-check
 
@@ -116,7 +121,7 @@ jobs:
         # one when a new minor does. 3.1.0 is where transaction conflicts become
         # a structured error that `.retry()` recognises by default; 4.0 runs a
         # statement that loses a conflict again itself before reporting it.
-        surrealdb_version: [v3.0.5, v3.1.6, v3.2.6, v3.3.5, v4.0.1]
+        surrealdb_version: [v3.0.5, v3.1.6, v3.2.6, v3.3.5, v4.0.2]
     steps:
       - name: Checkout code
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
@@ -249,7 +254,7 @@ jobs:
           cp surqlize-*.tgz /tmp/smoke-test/
           cd /tmp/smoke-test
           npm init -y
-          npm install surqlize-*.tgz "$(node -p "require(process.env.GITHUB_WORKSPACE + '/package.json').devDependencies.surrealdb")" effect@^4.1.7 typescript@${{ matrix.typescript }}
+          npm install surqlize-*.tgz "$(node -p "require(process.env.GITHUB_WORKSPACE + '/package.json').devDependencies.surrealdb")" effect@4.2.1 typescript@${{ matrix.typescript }}
 
       - name: Copy smoke test scripts
         run: cp tests/smoke/* /tmp/smoke-test/
