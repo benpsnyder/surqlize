@@ -1328,6 +1328,27 @@ effect-surrealkit --input schema.v2.json --out generated --store app --check
 
 Tables and relations returned by `fromTable` and `fromStore` are query definitions. They retain Kit ownership through derived schemas. ORM schema generation, computed-field DDL and migrations refuse them, even in a mixed list. Declare computed fields in the Kit schema before querying them. Avoid `removeMissing` on a database with tables omitted from an ORM plan. A list of ordinary ORM definitions alone cannot identify separately managed tables already on a server.
 
+### Transfer a simple schema to ORM ownership once
+
+Start with a complete, freshly compiled Kit v2 document. Run the conversion once and review the generated module before migrating a **new, empty database**. Never run both migration systems against one database. The conversion writes no data, copies no rows and creates no migration history.
+
+```typescript illustrative
+import { readFile, writeFile } from "node:fs/promises";
+import { Effect } from "effect";
+import { handoffSchema } from "surqlize/surrealkit";
+
+const source = "schema.v2.json";
+const input: unknown = JSON.parse(await readFile(source, "utf8"));
+const moduleText = await Effect.runPromise(handoffSchema(input, source));
+await writeFile("schema.ts", moduleText, { flag: "wx" });
+```
+
+The default export of `schema.ts` is an array for `migrate(client, tables)` from `surqlize/migrate`. The module imports only `surqlize`. After comparing both pristine schemas and exercising reads and writes, keep subsequent schema changes in that ORM module. Kit is optional for the resulting application.
+
+Conversion checks the v2 structure, recomputes the semantic digest and checks any supplied SQL definitions. It accepts ordinary ASCII names on normal SCHEMAFULL tables with NONE table permissions, implicit record IDs and FULL field permissions. Fields may be required or optional scalar values of type bool, int, float, number, decimal, string, bytes, datetime, duration or uuid. No source SQL is evaluated. A digest checks document consistency and cannot establish that the source included every object. Use a complete snapshot.
+
+Malformed input fails with `DocumentError`. Unsupported features produce a single `SchemaHandoffError` with ordered `issues` and no partial module. Each location uses a JSON pointer into the supplied document, for example `schema.v2.json#/tables/0/events/0`. Kit diagnostic spans are preserved when available. Ordinary v2 definitions do not carry authored file offsets. Other permissions, relations, views, indexes, events, stored functions, defaults, computed fields, explicit keys and unresolved diagnostics require manual review. Retain Kit ownership if any of these are needed.
+
 Use the rc.8 emitter alongside SDK alpha.8. A generated table carries its key codec, so a tuple must have the declared length and element types. Named components may be supplied as an object in either order. A caller that reads with limited field permissions can choose `fromStore(store, { visibility: "visible", serverVersion: await client.version() })`. The default expects all selected fields. Nested restricted fields require a verified server from 3.1.6. See [the migration guide](MIGRATING.md#from-100-alpha5) for the legacy fallback, projection order and stored-write compatibility.
 
 [SurrealKit](https://github.com/surrealdb/surrealkit) keeps a project's schema in `.surql` files, and effect-surrealkit emits a module of table descriptors from what the database holds once they are applied. `surqlize/surrealkit` builds surqlize tables from that module, so no field is written twice, and runs effect-surrealkit's statements and surqlize's queries in one transaction. It needs `effect-surrealkit` 1.0.0-rc.8 or later, an optional peer. Why the schema lives on SurrealKit's side: [v1/COMPOSITION.md](v1/COMPOSITION.md).

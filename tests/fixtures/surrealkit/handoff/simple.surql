@@ -1,0 +1,12 @@
+DEFINE TABLE reading TYPE NORMAL SCHEMAFULL;
+DEFINE FIELD city ON reading TYPE string;
+DEFINE FIELD points ON reading TYPE int;
+DEFINE FIELD active ON reading TYPE bool;
+DEFINE FIELD at_time ON reading TYPE datetime;
+DEFINE FIELD description ON reading TYPE option<string>;
+DEFINE FIELD value_float ON reading TYPE option<float>;
+DEFINE FIELD value_number ON reading TYPE option<number>;
+DEFINE FIELD value_duration ON reading TYPE option<duration>;
+DEFINE FIELD value_decimal ON reading TYPE option<decimal>;
+DEFINE FIELD value_bytes ON reading TYPE option<bytes>;
+DEFINE FIELD value_uuid ON reading TYPE option<uuid>;

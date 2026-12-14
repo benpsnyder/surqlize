@@ -661,3 +661,8 @@ export const layer = <A, E, R>(
 export const kitTransaction: TransactionOpener<
 	TransactionFailure | StatementScopeError | StatementUnsupported
 > = withScopedTransaction;
+export {
+	type HandoffIssue,
+	handoffSchema,
+	SchemaHandoffError,
+} from "./handoff";

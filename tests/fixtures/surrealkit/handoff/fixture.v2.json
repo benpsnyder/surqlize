@@ -1,0 +1,262 @@
+{
+  "version": 2,
+  "semanticDigest": "sha256:9c2dfbc4906b73cfdaf6a22f471fe129e27ef2be97705359515011e5b7bd3502",
+  "provenance": {
+    "generator": {
+      "name": "surrealkit",
+      "version": "1.0.0-rc.9"
+    },
+    "engine": {
+      "version": "4.0.2",
+      "build": "surrealdb-4.0.2",
+      "mode": "embedded"
+    },
+    "adapter": "structure-4.0",
+    "source": {
+      "kind": "compile",
+      "modules": [
+        "default"
+      ],
+      "files": [
+        {
+          "path": "schema/simple.surql",
+          "sha256": "da446702d9094f10835bc78de5b658c18e32fc8311aa62727bec99cd7f30f46e"
+        }
+      ]
+    },
+    "capabilities": {
+      "experimental": [],
+      "network": false
+    }
+  },
+  "tables": [
+    {
+      "name": "reading",
+      "type": {
+        "kind": "normal"
+      },
+      "schemafull": true,
+      "drop": false,
+      "permissions": {
+        "select": false,
+        "create": false,
+        "update": false,
+        "delete": false
+      },
+      "fields": [
+        {
+          "path": [
+            "active"
+          ],
+          "kind": {
+            "kind": "bool"
+          },
+          "optional": false,
+          "flexible": false,
+          "readonly": false,
+          "inline": false,
+          "permissions": {
+            "select": true,
+            "create": true,
+            "update": true
+          },
+          "define": "DEFINE FIELD active ON reading TYPE bool PERMISSIONS FULL"
+        },
+        {
+          "path": [
+            "at_time"
+          ],
+          "kind": {
+            "kind": "datetime"
+          },
+          "optional": false,
+          "flexible": false,
+          "readonly": false,
+          "inline": false,
+          "permissions": {
+            "select": true,
+            "create": true,
+            "update": true
+          },
+          "define": "DEFINE FIELD at_time ON reading TYPE datetime PERMISSIONS FULL"
+        },
+        {
+          "path": [
+            "city"
+          ],
+          "kind": {
+            "kind": "string"
+          },
+          "optional": false,
+          "flexible": false,
+          "readonly": false,
+          "inline": false,
+          "permissions": {
+            "select": true,
+            "create": true,
+            "update": true
+          },
+          "define": "DEFINE FIELD city ON reading TYPE string PERMISSIONS FULL"
+        },
+        {
+          "path": [
+            "description"
+          ],
+          "kind": {
+            "kind": "string"
+          },
+          "optional": true,
+          "flexible": false,
+          "readonly": false,
+          "inline": false,
+          "permissions": {
+            "select": true,
+            "create": true,
+            "update": true
+          },
+          "define": "DEFINE FIELD description ON reading TYPE none | string PERMISSIONS FULL"
+        },
+        {
+          "path": [
+            "points"
+          ],
+          "kind": {
+            "kind": "int"
+          },
+          "optional": false,
+          "flexible": false,
+          "readonly": false,
+          "inline": false,
+          "permissions": {
+            "select": true,
+            "create": true,
+            "update": true
+          },
+          "define": "DEFINE FIELD points ON reading TYPE int PERMISSIONS FULL"
+        },
+        {
+          "path": [
+            "value_bytes"
+          ],
+          "kind": {
+            "kind": "bytes"
+          },
+          "optional": true,
+          "flexible": false,
+          "readonly": false,
+          "inline": false,
+          "permissions": {
+            "select": true,
+            "create": true,
+            "update": true
+          },
+          "define": "DEFINE FIELD value_bytes ON reading TYPE none | bytes PERMISSIONS FULL"
+        },
+        {
+          "path": [
+            "value_decimal"
+          ],
+          "kind": {
+            "kind": "decimal"
+          },
+          "optional": true,
+          "flexible": false,
+          "readonly": false,
+          "inline": false,
+          "permissions": {
+            "select": true,
+            "create": true,
+            "update": true
+          },
+          "define": "DEFINE FIELD value_decimal ON reading TYPE none | decimal PERMISSIONS FULL"
+        },
+        {
+          "path": [
+            "value_duration"
+          ],
+          "kind": {
+            "kind": "duration"
+          },
+          "optional": true,
+          "flexible": false,
+          "readonly": false,
+          "inline": false,
+          "permissions": {
+            "select": true,
+            "create": true,
+            "update": true
+          },
+          "define": "DEFINE FIELD value_duration ON reading TYPE none | duration PERMISSIONS FULL"
+        },
+        {
+          "path": [
+            "value_float"
+          ],
+          "kind": {
+            "kind": "float"
+          },
+          "optional": true,
+          "flexible": false,
+          "readonly": false,
+          "inline": false,
+          "permissions": {
+            "select": true,
+            "create": true,
+            "update": true
+          },
+          "define": "DEFINE FIELD value_float ON reading TYPE none | float PERMISSIONS FULL"
+        },
+        {
+          "path": [
+            "value_number"
+          ],
+          "kind": {
+            "kind": "number"
+          },
+          "optional": true,
+          "flexible": false,
+          "readonly": false,
+          "inline": false,
+          "permissions": {
+            "select": true,
+            "create": true,
+            "update": true
+          },
+          "define": "DEFINE FIELD value_number ON reading TYPE none | number PERMISSIONS FULL"
+        },
+        {
+          "path": [
+            "value_uuid"
+          ],
+          "kind": {
+            "kind": "uuid"
+          },
+          "optional": true,
+          "flexible": false,
+          "readonly": false,
+          "inline": false,
+          "permissions": {
+            "select": true,
+            "create": true,
+            "update": true
+          },
+          "define": "DEFINE FIELD value_uuid ON reading TYPE none | uuid PERMISSIONS FULL"
+        }
+      ],
+      "indexes": [],
+      "events": [],
+      "define": "DEFINE TABLE reading TYPE NORMAL SCHEMAFULL PERMISSIONS NONE"
+    }
+  ],
+  "functions": [],
+  "params": [],
+  "accesses": [],
+  "analyzers": [],
+  "sequences": [],
+  "buckets": [],
+  "apis": [],
+  "modules": [],
+  "configs": [],
+  "users": [],
+  "diagnostics": []
+}
