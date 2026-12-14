@@ -118,6 +118,7 @@ export class Outbox {
 	readonly #scope: OutboxScope;
 	readonly #owners: { shared: boolean };
 	#running: Promise<void> | undefined;
+	#folding: Promise<void> | undefined;
 	#again = false;
 	#generation = 0;
 	#disposed = false;
@@ -253,20 +254,25 @@ export class Outbox {
 		if (this.#disposed || !this.#current())
 			return Effect.fail(new Error("Outbox scope changed"));
 		const waiter = Deferred.makeUnsafe<unknown, unknown>();
-		const target = this.#mergeTarget(op);
+		const previous = this.#mergeTarget(op);
+		const target = this.#owners.shared ? undefined : previous;
+		const tail = this.#owners.shared ? previous : undefined;
 		const entry = target ?? write(fresh(op, this.#scope.key), ++this.#counter);
 		if (target)
 			entry.view = { ...entry.view, data: { ...entry.view.data, ...op.data } };
 		else this.#entries.push(entry);
 		entry.waiters.push(waiter);
-		const save = this.#save(entry, op, !!target).then(
-			() => {
-				this.#generation++;
+		const save = this.#save(entry, op, !!target, tail).then(
+			(folded) => {
+				if (this.#folding === save) this.#folding = undefined;
 				if (entry.saving === save) delete entry.saving;
+				if (folded) this.#changed();
+				else this.#generation++;
 				this.deps.onWrite?.();
 				void this.flush();
 			},
 			(error) => {
+				if (this.#folding === save) this.#folding = undefined;
 				entry.waiters = entry.waiters.filter((w) => w !== waiter);
 				if (!target) this.#entries = this.#entries.filter((e) => e !== entry);
 				if (entry.saving === save) {
@@ -278,13 +284,59 @@ export class Outbox {
 				void this.flush();
 			},
 		);
+		if (tail || this.#folding !== undefined) this.#folding = save;
 		entry.saving = save;
 		this.#changed();
 		return Deferred.await(waiter);
 	}
 
-	async #save(entry: Entry, op: OutboxOp, merge: boolean) {
+	async #save(
+		entry: Entry,
+		op: OutboxOp,
+		merge: boolean,
+		tail: Entry | undefined,
+	) {
 		const storage = this.deps.storage;
+		// While a fold waits for its predecessor, a later local append must
+		// not acquire an earlier position. A failed save settles only its own
+		// waiter, so subsequent writes can still be appended independently.
+		const pending = this.#folding ?? tail?.saving;
+		if (pending !== undefined) await pending;
+		if (
+			tail &&
+			storage.appendOrReplace &&
+			!tail.busy &&
+			this.#entries.includes(tail) &&
+			tail.row.phase === "ready"
+		) {
+			const previous = tail.row.operation;
+			const next = advance(tail.row, "ready", {
+				...previous,
+				data: { ...previous.data, ...op.data },
+			});
+			const folded = write(next, tail.seq);
+			const append = storage.appendOrReplace.bind(storage);
+			const result = await claim(storage, tail.row.operationId, () =>
+				this.#disposed || !this.#current()
+					? Promise.resolve(undefined)
+					: append(entry.payload, {
+							seq: tail.seq,
+							expected: tail.payload,
+							replacement: folded.payload,
+						}),
+			);
+			if (result) {
+				entry.seq = result.seq;
+				if (result.replaced) {
+					entry.row = next;
+					entry.payload = folded.payload;
+					entry.view = folded.view;
+					entry.waiters = tail.waiters.concat(entry.waiters);
+					this.#entries = this.#entries.filter((e) => e !== tail);
+				}
+				return result.replaced;
+			}
+		}
 		if (!merge) {
 			if (storage.append) entry.seq = await storage.append(entry.payload);
 			else await storage.put(entry.seq, entry.payload);
@@ -299,17 +351,26 @@ export class Outbox {
 	}
 
 	#mergeTarget(op: OutboxOp) {
-		// A different tab may have appended a dependent write since our last
-		// snapshot. Keep multi-writer edits separate so none can jump the queue.
+		// In shared storage only a consecutive edit to this owner's unsent
+		// tail is eligible. The database verifies the actual last position.
 		if (
 			op.kind !== "update" ||
-			this.#owners.shared ||
+			(this.#owners.shared &&
+				(!this.deps.storage.appendOrReplace ||
+					!this.deps.storage.append ||
+					!this.deps.storage.withClaim ||
+					!this.deps.storage.compareAndSwap)) ||
 			this.deps.canFold?.(op.table) === false
 		)
 			return;
-		const entry = this.#entries.findLast((e) =>
-			sameRecord(e.row.operation, op),
-		);
+		const entry = this.#owners.shared
+			? this.#entries.at(-1)
+			: this.#entries.findLast((e) => sameRecord(e.row.operation, op));
+		if (
+			this.#owners.shared &&
+			(!entry?.waiters.length || !sameRecord(entry.row.operation, op))
+		)
+			return;
 		return entry &&
 			!entry.busy &&
 			entry.row.phase === "ready" &&
@@ -421,13 +482,18 @@ export class Outbox {
 
 	async #drain() {
 		this.#again = false;
-		if (!this.#online()) return;
+		if (!this.#online() || this.#folding !== undefined) return;
 		clearTimeout(this.#timer);
 		this.#timer = undefined;
 		if (this.#owners.shared && !(await this.#refresh())) return;
 		const held: OutboxOp[] = [];
 		for (const entry of [...this.#entries]) {
-			if (!this.#online() || entry.saving !== undefined) break;
+			if (
+				!this.#online() ||
+				this.#folding !== undefined ||
+				entry.saving !== undefined
+			)
+				break;
 			const op = entry.row.operation;
 			if (
 				entry.busy ||

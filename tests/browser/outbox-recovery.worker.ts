@@ -17,12 +17,13 @@ export type Setup = {
 	scope?: string;
 	hold?: "send" | "refresh" | "claim";
 	failRemoval?: boolean;
+	noFold?: boolean;
 	lost?: boolean;
 	legacy?: boolean;
 };
 export type Command =
 	| Setup
-	| { write: string; id?: string }
+	| { write: string; id?: string; edit?: boolean }
 	| { decide: OutboxResolution["decision"]; id?: string }
 	| "inspect"
 	| "flush"
@@ -103,6 +104,8 @@ async function start(setup: Setup) {
 	if (setup.legacy) await storage.put(1, encode(operation("old")));
 	queue = new Outbox({
 		storage,
+		canFold: () => !setup.noFold,
+		onWrite: () => appended.resolve(),
 		outboxScope: { key: owner, current: () => owner, legacy: "review" },
 		isOnline: () => online,
 		isPermanent: () => false,
@@ -140,10 +143,15 @@ async function command(action: Command) {
 		if ("decide" in action) return decide(action);
 		appended = Promise.withResolvers<void>();
 		const { write, id } = action;
-		const done = queue.enqueue(operation(write, id)).then(
-			() => events.push(`ok:${write}`),
-			() => events.push(`rejected:${write}`),
-		);
+		const done = queue
+			.enqueue({
+				...operation(write, id),
+				kind: action.edit ? "update" : "create",
+			})
+			.then(
+				() => events.push(`ok:${write}`),
+				() => events.push(`rejected:${write}`),
+			);
 		await Promise.race([appended.promise, done]);
 		return;
 	}

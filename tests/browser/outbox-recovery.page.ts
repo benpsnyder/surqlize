@@ -278,5 +278,90 @@ export async function recovery() {
 			"Sent after the owner changed during CAS",
 		);
 	});
+	await test("replace only the local ready tail", async (open) => {
+		const a = await open();
+		await a({ write: "original" });
+		const merged = await a({ write: "edit", edit: true });
+		check(
+			merged.rows.length === 1 &&
+				has(merged, "edit") &&
+				!has(merged, "original"),
+			"Edit did not replace the ready tail",
+		);
+		const drained = await a("flush");
+		check(
+			drained.events.join() === "send:edit,ack:edit,ok:original,ok:edit",
+			"Folded callers did not share one acknowledged result",
+		);
+	});
+	await test("no folding across an unseen edit", async (open) => {
+		const a = await open(),
+			b = await open();
+		await a({ write: "original" });
+		await b({ write: "middle", edit: true });
+		const queued = await a({ write: "last", edit: true });
+		check(queued.rows.length === 3, "Folded past a second writer");
+		const state = await a("flush");
+		check(
+			state.events.filter((e) => e.startsWith("send:")).join() ===
+				"send:original,send:middle,send:last",
+			"Edits reordered across tabs",
+		);
+	});
+	await test("the claimant owns the ready tail", async (open) => {
+		const a = await open();
+		await a({ write: "original" });
+		const b = await open({ hold: "claim" });
+		await b("pause");
+		const queued = await a({ write: "last", edit: true });
+		check(
+			queued.rows.length === 2 && has(queued, "original"),
+			"Replaced a claimed predecessor",
+		);
+		check(
+			(await b("release")).events.includes("ack:original"),
+			"Displaced the active sender",
+		);
+		const state = await a("flush");
+		check(
+			state.events.join() === "rejected:original,send:last,ack:last,ok:last",
+			"Cross-owner retirement settled the wrong waiter",
+		);
+	});
+	await test("a retired position may be reused without folding", async (open) => {
+		const a = await open();
+		await a({ write: "original" });
+		const b = await open();
+		await b("flush");
+		const queued = await a({ write: "last", edit: true });
+		check(
+			queued.rows.length === 1 &&
+				queued.rows[0]?.seq === 1 &&
+				has(queued, "last"),
+			"Unexpected tail position",
+		);
+		const state = await a("flush");
+		check(
+			state.events.join() === "rejected:original,send:last,ack:last,ok:last",
+			"Reused a retired operation identity",
+		);
+	});
+	await test("an imported tail has no local caller", async (open) => {
+		const a = await open();
+		await a({ write: "original" });
+		const b = await open();
+		check(
+			(await b({ write: "last", edit: true })).rows.length === 2,
+			"Folded into an imported operation",
+		);
+	});
+	await test("generated writes stay separate", async (open) => {
+		const a = await open({ noFold: true });
+		await a({ write: "original" });
+		check(
+			(await a({ write: "last", edit: true })).rows.length === 2,
+			"Skipped the generated input policy",
+		);
+	});
 	if (failures.length > 0) throw new Error(failures.join("\n"));
 }

@@ -1,11 +1,19 @@
 import { Effect } from "effect";
 
+type Tail = { seq: number; expected: string; replacement: string };
+
 /** Where pending writes are kept, so that they survive a reload. */
 export interface OutboxStorage {
 	/** Every stored write, in any order. */
 	load(): Promise<ReadonlyArray<{ seq: number; payload: string }>>;
 	/** Allocate a position after all existing rows and write it atomically. */
 	append?(payload: string): Promise<number>;
+	/** Replace an unchanged final row, or append payload after the current
+	 * tail, in one transaction. A reused position alone is not a match. */
+	appendOrReplace?(
+		payload: string,
+		tail: Tail,
+	): Promise<{ seq: number; replaced: boolean }>;
 	/** Hold the operation while dispatching or reconciling, across browser tabs. */
 	withClaim?<A>(id: string, work: () => Promise<A>): Promise<A | undefined>;
 	/** Store a write, or replace the one with this `seq`. */
@@ -100,6 +108,37 @@ export function indexedDbStorage(name = "surqlize-outbox"): OutboxStorage {
 			),
 		);
 
+	const append = async (payload: string, tail?: Tail) => {
+		let seq = 0;
+		let replaced = false;
+		await run("readwrite", (store) => {
+			const request = tail
+				? store.openCursor(null, "prev")
+				: store.openKeyCursor(null, "prev");
+			request.onsuccess = () => {
+				const row = request.result;
+				if (
+					tail &&
+					row?.key === tail.seq &&
+					"value" in row &&
+					row.value === tail.expected
+				) {
+					replaced = true;
+					seq = tail.seq;
+					store.put(tail.replacement, seq);
+					return;
+				}
+				seq = Number(row?.key ?? 0) + 1;
+				if (!Number.isSafeInteger(seq) || seq <= 0) {
+					store.transaction.abort();
+					return;
+				}
+				store.add(payload, seq);
+			};
+		});
+		return { seq, replaced };
+	};
+
 	return {
 		load: async () => {
 			const rows: { seq: number; payload: string }[] = [];
@@ -114,21 +153,8 @@ export function indexedDbStorage(name = "surqlize-outbox"): OutboxStorage {
 			});
 			return rows;
 		},
-		append: async (payload) => {
-			let seq = 0;
-			await run("readwrite", (store) => {
-				const request = store.openKeyCursor(null, "prev");
-				request.onsuccess = () => {
-					seq = Number(request.result?.key ?? 0) + 1;
-					if (!Number.isSafeInteger(seq) || seq <= 0) {
-						store.transaction.abort();
-						return;
-					}
-					store.add(payload, seq);
-				};
-			});
-			return seq;
-		},
+		append: async (payload) => (await append(payload)).seq,
+		appendOrReplace: append,
 		withClaim: async (id, work) =>
 			await navigator.locks.request(
 				`surqlize:outbox:${name}:${id}`,

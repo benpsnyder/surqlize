@@ -1,4 +1,4 @@
-import { indexedDbStorage } from "../../src/store/outbox";
+import { indexedDbStorage, Outbox } from "../../src/store/outbox";
 import { recovery } from "./outbox-recovery.page";
 
 function check(ok: boolean, message: string) {
@@ -81,6 +81,16 @@ async function verify() {
 	const append = first.append;
 	if (!append) throw new Error("IndexedDB lacks atomic append");
 	await afterSuccess(() => append("aborted"), true);
+	const fold = first.appendOrReplace;
+	if (!fold) throw new Error("Missing tail comparison");
+	await afterSuccess(
+		() => fold("new", { seq: 1, expected: "old", replacement: "folded" }),
+		true,
+	);
+	await afterSuccess(
+		() => fold("new", { seq: 1, expected: "wrong", replacement: "folded" }),
+		true,
+	);
 	const left = first.compareAndSwap;
 	const right = second.compareAndSwap;
 	if (!left || !right) throw new Error("IndexedDB lacks compareAndSwap");
@@ -130,7 +140,62 @@ async function verify() {
 	check(snapshot[0]?.payload === "old", "A prior snapshot changed");
 }
 
+async function editFailure() {
+	const storage = indexedDbStorage("fold-failure");
+	const sent: string[] = [];
+	const saved = Promise.withResolvers<void>();
+	const last = Promise.withResolvers<void>();
+	let count = 0,
+		online = false;
+	const q = new Outbox({
+		storage,
+		outboxScope: { key: "a", current: () => "a" },
+		isOnline: () => online,
+		isPermanent: () => false,
+		retry: { minMs: 60000, maxMs: 60000 },
+		acknowledge: () => {},
+		onWrite: () => {
+			if (++count === 1) saved.resolve();
+			else last.resolve();
+		},
+		send: async (op) => {
+			sent.push(String(op.data?.value));
+			return op.data?.value;
+		},
+	});
+	try {
+		await q.ready;
+		const edit = (value: string) =>
+			q.enqueue({ kind: "update", table: "item", id: "one", data: { value } });
+		const original = edit("original");
+		await saved.promise;
+		const before = await storage.load();
+		await afterSuccess(() => edit("failed"), true);
+		check(
+			JSON.stringify(await storage.load()) === JSON.stringify(before),
+			"Aborted fold changed storage",
+		);
+		check(
+			q.getSnapshot().length === 1 &&
+				q.getSnapshot()[0]?.data?.value === "original",
+			"Aborted edit replaced the optimistic row",
+		);
+		const newest = edit("newest");
+		await last.promise;
+		online = true;
+		await q.flush();
+		check(
+			(await Promise.all([original, newest])).join() === "newest,newest" &&
+				sent.join() === "newest",
+			"Earlier caller lost on edit failure",
+		);
+	} finally {
+		q.dispose();
+	}
+}
+
 const result = await verify()
+	.then(editFailure)
 	.then(recovery)
 	.then(
 		() => "passed",
