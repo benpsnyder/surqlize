@@ -81,6 +81,16 @@ jobs:
       - name: Check strict consumers of the packed package
         run: bun scripts/check-consumers.ts
 
+      - name: Use Node.js 26 for the alpha.5 consumer comparison
+        if: github.head_ref == 'feat/v1-alpha.5-strict-consumers'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "26.13.1"
+
+      - name: Compare alpha.4 and alpha.5 strict consumer measurements
+        if: github.head_ref == 'feat/v1-alpha.5-strict-consumers'
+        run: bun scripts/bench-consumer.ts
+
   unit-tests:
     name: Unit Tests
     runs-on: ubuntu-latest
