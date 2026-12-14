@@ -14,7 +14,7 @@ import {
 	toSurqlString,
 } from "surrealdb";
 import { OrmError, TypeParseError } from "../error";
-import type { LiveMessage } from "../query/live";
+import type { LiveMessage, LiveSignal } from "../query/live";
 import {
 	applyContent,
 	applyMerge,
@@ -75,6 +75,10 @@ export type StoreOptions = (
 	 * refresh after a reconnect.
 	 */
 	connection?: ConnectionEvents;
+	/** Abort when changing principal, session or connection installation. Make
+	 * a new Store for the next installation. A quiet query then drops its view
+	 * immediately, without waiting for any network event. */
+	lifetime?: AbortSignal;
 	/** How long a query keeps running after its last subscriber leaves. Default 100. */
 	idleMs?: number;
 	/** How long to wait for further changes before reading a filtered query again. Default 20. */
@@ -270,10 +274,20 @@ function recordKey(row: unknown): string | undefined {
  * ```
  */
 export class Store<O extends Orm> {
-	readonly #stores = new Map<
-		string,
-		{ query: QueryStore<unknown>; stop: () => void }
-	>();
+	// Strong references exist only while a query owns resources. A UI may
+	// keep a handle through an idle stop and remount it much later.
+	readonly #stores = new Map<QueryStore<unknown>, () => void>();
+	readonly #cache = new Map<string, WeakRef<QueryStore<unknown>>>();
+	readonly #forget = new FinalizationRegistry<string>((key) => {
+		if (!this.#cache.get(key)?.deref()) this.#cache.delete(key);
+	});
+	readonly #listeners = new Set<(signal: ConnectionSignal) => void>();
+	#connectionEpoch = 0;
+	readonly #scope: OutboxScope | undefined;
+	readonly #managedRestart: boolean;
+	readonly #sortIds = new WeakMap<object, number>();
+	#sortId = 0;
+	#disposed = false;
 	readonly #idleMs: number;
 	readonly #debounceMs: number;
 	readonly #connection: ConnectionEvents | undefined;
@@ -299,9 +313,11 @@ export class Store<O extends Orm> {
 		readonly db: O,
 		options: StoreOptions = {},
 	) {
+		this.#scope = options.outboxScope && { ...options.outboxScope };
 		this.#idleMs = options.idleMs ?? 100;
 		this.#debounceMs = options.debounceMs ?? 20;
 		const candidate = options.connection ?? db.surreal;
+		this.#managedRestart = !options.connection && isStatusSource(candidate);
 		this.#connection = isConnectionEvents(candidate)
 			? candidate
 			: isStatusSource(candidate)
@@ -347,6 +363,15 @@ export class Store<O extends Orm> {
 		this.pending = this.#outbox;
 		this.ready = this.#outbox.ready;
 		this.#watchConnection();
+		this.#watchLifetime(options.lifetime);
+	}
+	#watchLifetime(lifetime?: AbortSignal): void {
+		if (lifetime?.aborted) this.dispose();
+		else if (lifetime) {
+			const stop = () => this.dispose();
+			lifetime.addEventListener("abort", stop, { once: true });
+			this.#unwatch.push(() => lifetime.removeEventListener("abort", stop));
+		}
 	}
 
 	#online = true;
@@ -359,13 +384,25 @@ export class Store<O extends Orm> {
 		this.#unwatch.push(
 			connection.subscribe("connected", () => {
 				this.#online = true;
-				void this.#outbox.flush();
+				const epoch = ++this.#connectionEpoch;
+				// Flush once per connection, before releasing any waiting read.
+				Effect.runFork(
+					Effect.ensuring(
+						this.#outbox.flushEffect,
+						Effect.sync(() => {
+							if (epoch === this.#connectionEpoch)
+								for (const notify of this.#listeners) notify("connected");
+						}),
+					),
+				);
 			}),
 		);
 		for (const event of ["reconnecting", "disconnected"] as const) {
 			this.#unwatch.push(
 				connection.subscribe(event, () => {
 					this.#online = false;
+					this.#connectionEpoch++;
+					for (const notify of this.#listeners) notify("disconnected");
 				}),
 			);
 		}
@@ -381,10 +418,50 @@ export class Store<O extends Orm> {
 	 * reconcile any uncertain outcomes before the affected records can advance.
 	 */
 	dispose(): void {
+		if (this.#disposed) return;
+		this.#disposed = true;
+		this.#connectionEpoch++;
 		for (const off of this.#unwatch) off();
 		this.#unwatch = [];
 		this.#outbox.dispose();
-		for (const { stop } of [...this.#stores.values()]) stop();
+		for (const stop of [...this.#stores.values()]) stop();
+		this.#cache.clear();
+	}
+
+	readonly #leases = new Set<Promise<void>>();
+
+	/** Dispose immediately and wait for every outstanding live registration to close. */
+	async close(): Promise<void> {
+		this.dispose();
+		await Promise.all(this.#leases);
+	}
+
+	async #watch(
+		open: () => Promise<
+			(() => void | Promise<void>) & { close?(): Promise<void> }
+		>,
+	): Promise<() => void> {
+		let release!: () => void;
+		const lease = new Promise<void>((done) => {
+			release = done;
+		});
+		this.#leases.add(lease);
+		const finish = () => {
+			this.#leases.delete(lease);
+			release();
+		};
+		try {
+			const stop = await open();
+			return () => {
+				void Promise.resolve(stop.close ? stop.close() : stop()).then(
+					finish,
+					finish,
+				);
+			};
+		} catch (error) {
+			finish();
+			throw error;
+		}
 	}
 
 	/**
@@ -424,8 +501,15 @@ export class Store<O extends Orm> {
 
 	/** `run`, after the gate has opened. Not wrapped at all when there is no gate. */
 	#gated<T, E>(run: Effect.Effect<T, E>): Effect.Effect<T, unknown> {
-		if (!this.#gate) return run;
-		return Effect.andThen(this.#open(), run);
+		const ready = Effect.suspend(
+			(): Effect.Effect<T, unknown> =>
+				this.#disposed ||
+				(this.#scope && this.#scope.current() !== this.#scope.key)
+					? Effect.fail(new OrmError("Store installation is no longer active"))
+					: run,
+		);
+		if (!this.#gate) return ready;
+		return Effect.andThen(this.#open(), ready);
 	}
 
 	#writeTable(tb: string): { readonly tb: string } | undefined {
@@ -500,7 +584,7 @@ export class Store<O extends Orm> {
 	/** Record the result of an accepted write in every running query of its table. */
 	#acknowledge(op: OutboxOp, row: unknown): void {
 		const key = recordKeyOf(new RecordId(op.table, op.id as never));
-		for (const { query } of this.#stores.values()) {
+		for (const query of this.#stores.keys()) {
 			if (query.table === op.table) query.acknowledge({ key, row });
 		}
 	}
@@ -552,8 +636,11 @@ export class Store<O extends Orm> {
 		const select = (db.select as (tb: string) => unknown)(tb);
 		const query = (build ? build(select as never) : select) as {
 			execute(): PromiseLike<unknown>;
+			signal?(signal: AbortSignal): { execute(): PromiseLike<unknown> };
 			prepare(): { query: string; bindings: unknown };
 			entry?: unknown;
+			readonly storeProjection?: ReadonlyMap<string, string>;
+			readonly storeRow?: "whole" | "fetched" | "projected";
 		};
 		// A query whose rows are model instances shows its waiting writes as
 		// instances too, each built by the model and bound to this ORM. A
@@ -596,35 +683,43 @@ export class Store<O extends Orm> {
 					query as { clientFilter?: () => ClientFilter | undefined }
 				).clientFilter?.()
 			: undefined;
+		const refetch = build !== undefined || query.storeRow === "fetched";
 		const prepared = query.prepare();
-		const key = `${build ? "refetch" : "direct"}\u0000${keyOf(prepared.query, prepared.bindings)}`;
+		const comparator = options.sort;
+		if (comparator && !this.#sortIds.has(comparator))
+			this.#sortIds.set(comparator, ++this.#sortId);
+		const sort = comparator ? this.#sortIds.get(comparator) : 0;
+		const key = `${sort}\u0000${refetch ? "refetch" : "direct"}\u0000${keyOf(prepared.query, prepared.bindings)}`;
 
-		const existing = this.#stores.get(key);
-		if (existing) return existing.query;
+		const existing = this.#cache.get(key)?.deref();
+		if (existing) return existing;
 
 		let stop = () => {};
 		const sources: QueryStoreSources<unknown> = {
 			fetch: this.#gated(
 				Effect.map(
 					Effect.tryPromise({
-						try: () => query.execute(),
+						try: (signal) => (query.signal?.(signal) ?? query).execute(),
 						catch: (error) => error,
 					}),
 					(result) =>
 						Array.isArray(result) ? result : result == null ? [] : [result],
 				),
 			),
-			live: (handler) =>
+			live: (handler, observe) =>
 				this.#gated(
 					Effect.tryPromise({
 						try: () =>
-							(
-								db.live as (tb: string) => {
-									subscribe(
-										h: (m: LiveMessage<unknown>) => void,
-									): Promise<() => void>;
-								}
-							)(tb).subscribe(handler),
+							this.#watch(() =>
+								(
+									db.live as (tb: string) => {
+										subscribe(
+											h: (m: LiveMessage<unknown>) => void,
+											observe: (signal: LiveSignal) => void,
+										): Promise<() => void>;
+									}
+								)(tb).subscribe(handler, observe),
+							),
 						catch: (error) => error,
 					}),
 				),
@@ -632,7 +727,13 @@ export class Store<O extends Orm> {
 		const store = new QueryStore<unknown>(
 			{
 				table: tb,
-				mode: build ? "refetch" : "direct",
+				mode: refetch ? "refetch" : "direct",
+				storeRow: query.storeRow,
+				projection: query.storeProjection,
+				managedRestart: this.#managedRestart,
+				active: () =>
+					!this.#disposed &&
+					(!this.#scope || this.#scope.current() === this.#scope.key),
 				overlay: {
 					apply: (rows, direct) => {
 						const ops = this.#outbox.forTable(tb);
@@ -677,10 +778,11 @@ export class Store<O extends Orm> {
 				sort: options.sort as ((a: unknown, b: unknown) => number) | undefined,
 				onConnection:
 					this.#connection && ((listener) => this.#listen(listener)),
-				// A query that was stopped and replaced can still stop again, when a holder
-				// of it subscribes and leaves: it must not forget the one that replaced it.
+				onStart: () => {
+					this.#stores.set(store, stop);
+				},
 				onDispose: () => {
-					if (this.#stores.get(key)?.query === store) this.#stores.delete(key);
+					this.#stores.delete(store);
 				},
 				registerStop: (stopQuery) => {
 					stop = stopQuery;
@@ -690,27 +792,15 @@ export class Store<O extends Orm> {
 			},
 			sources,
 		);
-		this.#stores.set(key, { query: store, stop });
+		this.#cache.set(key, new WeakRef(store));
+		this.#forget.register(store, key);
 		return store;
 	}
 
 	#listen(listener: (signal: ConnectionSignal) => void): () => void {
-		const connection = this.#connection as ConnectionEvents;
-		const offs = [
-			// Writes go first, so that the read that follows includes them.
-			connection.subscribe("connected", () => {
-				Effect.runFork(
-					Effect.ensuring(
-						this.#outbox.flushEffect,
-						Effect.sync(() => listener("connected")),
-					),
-				);
-			}),
-			connection.subscribe("reconnecting", () => listener("disconnected")),
-			connection.subscribe("disconnected", () => listener("disconnected")),
-		];
+		this.#listeners.add(listener);
 		return () => {
-			for (const off of offs) off();
+			this.#listeners.delete(listener);
 		};
 	}
 }

@@ -109,6 +109,11 @@ export type LiveMessage<T> =
 			value?: undefined;
 	  };
 
+/** Control events kept separate from record messages and async iteration. */
+export type LiveSignal =
+	| { readonly reason: "gap" | "ended" }
+	| { readonly reason: "overflow" | "source"; readonly error: unknown };
+
 /**
  * How a live query's stream that failed has ended:
  *
@@ -281,7 +286,7 @@ export class LiveSubscription<T> {
 	/** Completed by {@link kill}, which ends every stream over the subscription. */
 	readonly #ended = Deferred.makeUnsafe<void>();
 	readonly #followIds: Fiber.Fiber<void> | undefined;
-	readonly #messages: Stream.Stream<LiveMessage<T>, unknown>;
+	readonly #mapValue: (raw: unknown) => T;
 
 	constructor(
 		registration: LiveRegistration,
@@ -292,7 +297,7 @@ export class LiveSubscription<T> {
 	) {
 		this.#registration = registration;
 		this.#id = id;
-		this.#messages = this.#messagesOf(registration.handle, mapValue);
+		this.#mapValue = mapValue;
 		// The SDK kills the query when the signal it was registered with aborts,
 		// such as that of a scope made with `withSignal()`. Nothing may be
 		// reading it to see the end, so the subscription ends here.
@@ -317,10 +322,17 @@ export class LiveSubscription<T> {
 
 	/** The messages of `handle`'s events: no gap, and the end as the last message. */
 	#messagesOf(
-		handle: LiveHandle<unknown, unknown>,
-		mapValue: (raw: unknown) => T,
+		observe?: (signal: LiveSignal) => void,
 	): Stream.Stream<LiveMessage<T>, unknown> {
-		const changes = handle.events.pipe(
+		const events = this.#registration.handle.events;
+		const source = observe
+			? Stream.tap(events, (event) =>
+					Effect.sync(() => {
+						if (event.action === "GAP") observe({ reason: "gap" });
+					}),
+				)
+			: events;
+		const changes = source.pipe(
 			// A gap is a restart after a reconnect, not a change of a record.
 			Stream.filter(
 				(event): event is Extract<LiveEvent<unknown>, { id: RecordId }> =>
@@ -331,7 +343,7 @@ export class LiveSubscription<T> {
 					try: (): LiveMessage<T> => ({
 						action: event.action,
 						recordId: event.id,
-						value: mapValue(event.value),
+						value: this.#mapValue(event.value),
 					}),
 					catch: (error) => error,
 				}),
@@ -391,19 +403,27 @@ export class LiveSubscription<T> {
 	 * server ends the query. It ends when the subscription does.
 	 */
 	get messages(): Stream.Stream<LiveMessage<T>, unknown> {
-		return this.#alive ? this.#messages : Stream.empty;
+		return this.#alive ? this.#messagesOf() : Stream.empty;
 	}
 
 	/**
 	 * Subscribe to notifications. Returns a function that unsubscribes this
 	 * handler (it does not kill the subscription — use {@link kill} for that).
+	 * Supply `observe` for registration gaps, terminal signals and source errors.
+	 * Without it, failed stream callbacks keep their existing asynchronous error behavior.
 	 */
-	subscribe(handler: (message: LiveMessage<T>) => void): () => void {
-		if (!this.#alive) return () => {};
+	subscribe(
+		handler: (message: LiveMessage<T>) => void,
+		observe?: (signal: LiveSignal) => void,
+	): () => void {
+		if (!this.#alive) {
+			observe?.({ reason: "ended" });
+			return () => {};
+		}
 
 		let stopped = false;
 		const fiber = Effect.runFork(
-			Stream.runForEach(this.#messages, (message) =>
+			Stream.runForEach(this.#messagesOf(observe), (message) =>
 				Effect.sync(() => {
 					if (!stopped) handler(message);
 				}),
@@ -413,15 +433,31 @@ export class LiveSubscription<T> {
 			// An error while the subscription is still wanted is a real failure (a
 			// broken stream or a throwing handler), so it is rethrown rather than
 			// dropped, but outside the fiber.
-			if (stopped || Exit.isSuccess(exit)) return;
+			if (stopped) return;
+			if (Exit.isSuccess(exit)) {
+				observe?.({ reason: "ended" });
+				return;
+			}
 			if (Cause.hasInterruptsOnly(exit.cause)) return;
 			const error = Cause.squash(exit.cause);
+			if (observe) {
+				observe({
+					reason:
+						error instanceof SurrealLiveClosedError &&
+						error.reason === "overflow"
+							? "overflow"
+							: "source",
+					error,
+				});
+				return;
+			}
 			queueMicrotask(() => {
 				throw error;
 			});
 		});
 
 		return () => {
+			if (stopped) return;
 			stopped = true;
 			Effect.runFork(Fiber.interrupt(fiber));
 		};
@@ -820,15 +856,24 @@ export class LiveQuery<
 	/**
 	 * Start the live query and subscribe `handler` in one step. Returns a stop
 	 * function that unsubscribes the handler and kills the subscription.
+	 * Await `stop.close()` before closing a short-lived client.
 	 */
-	subscribe(handler: (message: LiveMessage<V>) => void): Promise<() => void> {
+	subscribe(
+		handler: (message: LiveMessage<V>) => void,
+		observe?: (signal: LiveSignal) => void,
+	): Promise<(() => void) & { close(): Promise<void> }> {
 		return this.execute().then((sub) => {
-			const off = sub.subscribe(handler);
-			return () => {
+			const off = sub.subscribe(handler, observe);
+			const close = () => {
 				off();
-				// The subscription is being discarded; killing it never rejects.
-				void sub.kill();
+				return sub.kill();
 			};
+			return Object.assign(
+				() => {
+					void close();
+				},
+				{ close },
+			);
 		});
 	}
 

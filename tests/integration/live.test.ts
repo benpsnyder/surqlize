@@ -252,6 +252,7 @@ describe("Live query integration tests", () => {
 		expect(message.action).toBe("CREATE");
 
 		stop();
+		await stop.close();
 	}, 15_000);
 
 	describe("registration failures", () => {

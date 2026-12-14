@@ -265,14 +265,14 @@ describe("Store writes (integration)", () => {
 		stop();
 	});
 
-	test("known limitation: a cleared optional field shows its old value from the acknowledgement until the refetch", async () => {
+	test("a cleared optional field stays absent when the acknowledgement omits NONE", async () => {
 		const { db } = connect();
 		const store = createStore(db, { idleMs: 20, debounceMs: 400 });
 		const writes = store.table("note");
 		const { id, committed } = writes.create({ title: "A", body: "text" });
 		await committed;
 
-		// Whole table rows, but not a plain filter, so an answer is merged into them.
+		// LIMIT prevents client-side membership inference. The result is still a whole row.
 		const ordered = store.query("note", (q) => q.orderBy("title").limit(10));
 		const body = () => {
 			const snap = ordered.getSnapshot();
@@ -284,13 +284,78 @@ describe("Store writes (integration)", () => {
 		const clear = writes.update(id, { body: undefined });
 		expect(body()).toBeUndefined();
 		const stored = await clear.committed;
-		// The answer leaves out a field that is NONE, and the row still holds the
-		// old value of a key the answer does not name, so it shows again.
 		expect(stored).not.toHaveProperty("body");
-		expect(body()).toBe("text");
-		// The refetch then reads the field as it is.
-		await waitFor(() => body() === undefined);
+		expect(body()).toBeUndefined();
+		await ordered.refetch();
+		expect(body()).toBeUndefined();
 		stop();
+	});
+
+	test("acknowledging NONE clears only the selected source, including aliases", async () => {
+		const { db } = connect();
+		const store = createStore(db, { idleMs: 0, debounceMs: 400 });
+		const writes = store.table("note");
+		const { id, committed } = writes.create({ title: "Label", body: "text" });
+		await committed;
+		const projected = store.query("note", (q) =>
+			q.return((r) => ({
+				id: r.id,
+				body: r.title,
+				detail: r.body,
+				width: r.title.len(),
+			})),
+		);
+		const first = () => {
+			const snap = projected.getSnapshot();
+			return snap.status === "success" ? snap.data[0] : undefined;
+		};
+		const off = projected.subscribe(() => {});
+		try {
+			await waitFor(() => first()?.detail === "text");
+			await writes.update(id, { body: undefined }).committed;
+			expect(first()?.detail).toBeUndefined();
+			expect(first()?.body).toBe("Label");
+			expect(first()?.width).toBe(5);
+			await writes.update(id, { body: "new" }).committed;
+			expect(first()?.detail).toBe("new");
+			expect(first()?.body).toBe("Label");
+		} finally {
+			off();
+			await store.close();
+		}
+	});
+
+	test("a missed notification cannot strand a computed projection after acknowledgement", async () => {
+		const { db } = connect();
+		// No events arrive on this subscription. Reads and writes still use the real client.
+		Object.defineProperty(db, "live", {
+			value: () => ({ subscribe: async () => () => {} }),
+		});
+		const store = createStore(db, { idleMs: 0, debounceMs: 1 });
+		const writes = store.table("note");
+		const { id, committed } = writes.create({ title: "A" });
+		await committed;
+		const projected = store.query("note", (q) =>
+			q.return((r) => ({ length: r.title.len() })),
+		);
+		const stop = projected.subscribe(() => {});
+		const length = () => {
+			const snap = projected.getSnapshot();
+			return snap.status === "success" ? snap.data[0]?.length : undefined;
+		};
+		try {
+			await waitFor(() => length() === 1);
+			await writes.update(id, { title: "Two" }).committed;
+			await waitFor(
+				() => length() === 3,
+				1000,
+				"the updated projection without an event",
+			);
+			expect(length()).toBe(3);
+		} finally {
+			stop();
+			store.dispose();
+		}
 	});
 
 	test("a projected query keeps its shape when the database accepts the caller's own write", async () => {

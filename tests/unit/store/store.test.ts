@@ -599,3 +599,123 @@ describe("Store gate", () => {
 		expect(state.writes).toBe(1);
 	});
 });
+test("direct sorts share only the same comparator", () => {
+	const { store } = render();
+	const ascending = () => 1,
+		descending = () => -1;
+	const a = store.query("doc", undefined, { sort: ascending });
+	expect(store.query("doc", undefined, { sort: ascending })).toBe(a);
+	expect(store.query("doc", undefined, { sort: descending })).not.toBe(a);
+	expect(store.query("doc")).not.toBe(a);
+	store.dispose();
+});
+test("a scope change during registration cannot show a result or leave a lease", async () => {
+	const { db, state } = fakeDb();
+	let key = "first";
+	const store = createStore(db, { outboxScope: { key, current: () => key } });
+	const view = store.query("doc");
+	const stop = view.subscribe(() => {});
+	key = "second";
+	await tick();
+	expect(view.getSnapshot().status).not.toBe("success");
+	expect(state.liveOpened).toBe(state.liveClosed);
+	stop();
+	store.dispose();
+});
+test("disposing a Store also retires cached query handles", async () => {
+	const { db, state } = fakeDb();
+	const store = createStore(db);
+	const view = store.query("doc");
+	const stop = view.subscribe(() => {});
+	await tick();
+	store.dispose();
+	stop();
+	const off = view.subscribe(() => {});
+	await tick();
+	off();
+	expect(state.liveOpened).toBe(1);
+	expect(state.liveClosed).toBe(1);
+	expect(state.reads).toBe(1);
+});
+test("close waits for a pending registration and its asynchronous stop exactly once", async () => {
+	const { db } = fakeDb();
+	const started = Promise.withResolvers<void>();
+	const installed = Promise.withResolvers<void>();
+	const killed = Promise.withResolvers<void>();
+	let stops = 0;
+	Object.defineProperty(db, "live", {
+		value: () => ({
+			subscribe: async () => {
+				started.resolve();
+				await installed.promise;
+				return () => {
+					stops++;
+					return killed.promise;
+				};
+			},
+		}),
+	});
+	const store = createStore(db);
+	const off = store.query("doc").subscribe(() => {});
+	await started.promise;
+	let closed = false;
+	const done = store.close().then(() => {
+		closed = true;
+	});
+	await tick();
+	expect(closed).toBe(false);
+	installed.resolve();
+	await tick();
+	expect(stops).toBe(1);
+	expect(closed).toBe(false);
+	killed.resolve();
+	await done;
+	await store.close();
+	off();
+	expect(stops).toBe(1);
+});
+test("a retained handle can remount after idle without orphaning its live registration", async () => {
+	const { db, state } = fakeDb();
+	const store = createStore(db, { idleMs: 0 });
+	const old = store.query("doc");
+	const off = old.subscribe(() => {});
+	await tick();
+	off();
+	await tick();
+	const again = old.subscribe(() => {});
+	await tick();
+	const same = store.query("doc") === old;
+	store.dispose();
+	again();
+	expect(state.liveOpened).toBe(2);
+	expect(state.liveClosed).toBe(2);
+	expect(same).toBe(true);
+});
+test("one store watches each connection event once across queries", async () => {
+	const { db } = fakeDb();
+	const { connection, state } = countingConnection();
+	const store = createStore(db, { connection });
+	const off = store.query("doc").subscribe(() => {});
+	const other = store.query("other").subscribe(() => {});
+	await tick();
+	expect(state.subscribed).toBe(3);
+	off();
+	other();
+	await store.close();
+	expect(state.left).toBe(3);
+});
+test("an installation lifetime ends a quiet subscription and clears the prior view", async () => {
+	const { db, state } = fakeDb();
+	const installation = new AbortController();
+	const store = createStore(db, { lifetime: installation.signal });
+	const query = store.query("doc");
+	const seen: string[] = [];
+	const off = query.subscribe(() => seen.push(query.getSnapshot().status));
+	await tick();
+	installation.abort();
+	await tick();
+	expect(seen).toEqual(["success", "loading"]);
+	expect(state.liveClosed).toBe(1);
+	off();
+	await store.close();
+});

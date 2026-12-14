@@ -391,7 +391,7 @@ export const makeStore = <T extends AnyTable[]>(
 		}),
 		({ store, client }) =>
 			Effect.andThen(
-				Effect.sync(() => store.dispose()),
+				Effect.promise(() => store.close()),
 				Effect.promise(() => client.close()),
 			),
 	).pipe(Effect.map(({ store }) => store));
