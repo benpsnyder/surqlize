@@ -125,34 +125,47 @@ describe("Complex Queries Integration Tests", () => {
 		});
 	});
 
-	// Skipped: nested subqueries via record references (e.g. post.author.select())
-	// are a planned feature that requires RecordType to expose query builder methods.
-	describe.skip("Nested SELECT queries", () => {
-		test("selects with nested record lookup", async () => {
-			const { db } = getTestDb();
-			const result = await db
-				.select("post")
-				.return((post) => ({
-					title: post.title,
-					author: post.author.select().return((author) => ({
-						name: author.name,
-						email: author.email,
-					})),
-				}))
-				.execute();
-
-			expect(result).toBeDefined();
-			expect(result.length).toBeGreaterThan(0);
-			expect(result[0]!).toHaveProperty("title");
-			expect(result[0]!).toHaveProperty("author");
-
-			// Check nested author data
-			const firstPost = result[0]!;
-			if (firstPost.author) {
-				expect(firstPost.author).toHaveProperty("name");
-				expect(firstPost.author).toHaveProperty("email");
-			}
-		});
+	test("nested SELECT returns a list, ONLY and FETCH project one linked author", async () => {
+		const { db } = getTestDb();
+		const posts = db.select("post").orderBy("title");
+		const authors = [
+			{
+				title: "First Post",
+				author: {
+					name: { first: "Alice", last: "Smith" },
+					email: "alice@example.com",
+				},
+			},
+			{
+				title: "Second Post",
+				author: {
+					name: { first: "Bob", last: "Jones" },
+					email: "bob@example.com",
+				},
+			},
+		];
+		const lists = await posts.return((post) => ({
+			title: post.title,
+			author: post.author
+				.select()
+				.return((user) => ({ name: user.name, email: user.email })),
+		}));
+		expect(lists).toEqual(
+			authors.map(({ title, author }) => ({ title, author: [author] })),
+		);
+		const single = await posts.return((post) => ({
+			title: post.title,
+			author: post.author
+				.select()
+				.only()
+				.return((user) => ({ name: user.name, email: user.email })),
+		}));
+		expect(single).toEqual(authors);
+		const fetched = await posts.fetch("author").return((post) => ({
+			title: post.title,
+			author: { name: post.author.name, email: post.author.email },
+		}));
+		expect(fetched).toEqual(authors);
 	});
 
 	describe("SELECT one record", () => {

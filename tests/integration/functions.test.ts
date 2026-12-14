@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { GeometryPoint } from "surrealdb";
+import { BoundQuery, Database, GeometryPoint, Namespace } from "surrealdb";
 import { fn, geo, orm, TypeParseError, t, table } from "../../src";
 import { withTestDb } from "./setup";
 
@@ -11,6 +11,31 @@ describe("User-defined function integration tests", () => {
 	const getTestDb = withTestDb({ perTest: true });
 
 	describe("db.run()", () => {
+		test("runs on the selected session even when the parent defines the same name", async () => {
+			const { db, surreal } = getTestDb();
+			const origin = fn("origin", [], t.string());
+			await surreal.query('DEFINE FUNCTION fn::origin() { RETURN "parent"; };');
+			const child = await surreal.fork();
+			const name = `session_${crypto.randomUUID().replaceAll("-", "")}`;
+			try {
+				await child.query(`DEFINE NAMESPACE ${name}`);
+				await child.use({ namespace: Namespace(name) });
+				await child.query(`DEFINE DATABASE ${name}`);
+				await child.use({
+					namespace: Namespace(name),
+					database: Database(name),
+				});
+				await child.query('DEFINE FUNCTION fn::origin() { RETURN "child"; };');
+				expect(
+					await orm(child).validated().withSignal(undefined).run(origin),
+				).toBe("child");
+				expect(await db.run(origin)).toBe("parent");
+			} finally {
+				await child.close();
+				await surreal.query(`REMOVE NAMESPACE IF EXISTS ${name}`);
+			}
+		});
+
 		test("runs a function with a single argument", async () => {
 			const { db, surreal } = getTestDb();
 
@@ -175,23 +200,40 @@ describe("User-defined function integration tests", () => {
 		});
 	});
 
-	describe("db.run() in transactions", () => {
-		test("runs a function inside a transaction", async () => {
+	describe("function calls in transactions", () => {
+		test("a bound query sees staged writes and rolls back the function's write", async () => {
 			const { db, surreal } = getTestDb();
-
 			await surreal.query(`
-				DEFINE FUNCTION fn::greet($name: string) {
-					RETURN "Hello, " + $name;
+				DEFINE TABLE marker SCHEMALESS;
+				DEFINE FUNCTION fn::copy_marker($label: string) {
+					LET $stagedName = (SELECT VALUE label FROM ONLY marker:source);
+					CREATE marker:target SET label = $label + $stagedName;
+					RETURN $stagedName;
 				};
 			`);
-
-			const greet = fn("greet", [t.string()], t.string());
-
-			const result = await db.transaction(async (tx) => {
-				return tx.run(greet, ["world"]);
-			});
-
-			expect(result).toBe("Hello, world");
+			const observer = await surreal.fork();
+			try {
+				const cancel = new Error("cancel copy");
+				await expect(
+					db.transaction(async (tx) => {
+						await tx.surreal.query("CREATE marker:source SET label = 'staged'");
+						const call = new BoundQuery("RETURN fn::copy_marker($label)", {
+							label: "copy:",
+						});
+						expect(await tx.surreal.query(call)).toEqual(["staged"]);
+						expect(
+							await tx.surreal.query(
+								"SELECT VALUE label FROM ONLY marker:target",
+							),
+						).toEqual(["copy:staged"]);
+						expect(await observer.query("SELECT * FROM marker")).toEqual([[]]);
+						throw cancel;
+					}),
+				).rejects.toBe(cancel);
+				expect(await observer.query("SELECT * FROM marker")).toEqual([[]]);
+			} finally {
+				await observer.close();
+			}
 		});
 	});
 

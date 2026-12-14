@@ -6,7 +6,7 @@ import {
 	GeometryPoint,
 	type Ok,
 	RecordId,
-	type RecordIdValue,
+	RecordIdRange,
 	type Statement,
 	type Tagged,
 	Uuid,
@@ -23,7 +23,7 @@ import {
 } from "../query/core";
 import { CreateQuery } from "../query/create";
 import { DeleteQuery } from "../query/delete";
-import { runFacade, runTransaction } from "../query/facade";
+import { functionRefusal, runFacade, runTransaction } from "../query/facade";
 import { InsertQuery } from "../query/insert";
 import { LiveQuery } from "../query/live";
 import { type RelateEndpoint, RelateQuery } from "../query/relate";
@@ -67,6 +67,23 @@ import {
 import { type Actionable, actionable } from "../utils/actionable";
 import { checkArgs, throwIfInvalid } from "../validation.ts";
 import type { ApiEndpointSchema } from "./api";
+import {
+	type CheckedValue,
+	checkedRange,
+	type Endpoints,
+	type ExactKey,
+	type InsertData,
+	type RangeFor,
+	type SingleTable,
+	targetOf,
+} from "./arguments";
+import {
+	hasDescriptor,
+	type IdOf,
+	type KeyOf,
+	keyFor,
+	recordFor,
+} from "./descriptor-key";
 import { EdgeSchema } from "./edge";
 import type { FunctionCallable, InferParams } from "./function";
 import { type CreateSchemaLookup, createLookupFromSchemas } from "./lookup";
@@ -87,7 +104,7 @@ export type AnyTable<Tb extends string = string> =
 
 /** Maps an array of table/edge schemas to a record keyed by table name. */
 export type MappedTables<T extends AnyTable[]> = {
-	[K in T[number]["tb"]]: Extract<T[number], AnyTable<K>>;
+	[K in T[number]["tb"]]: Extract<T[number], { readonly tb: K }>;
 } & {};
 
 /**
@@ -105,8 +122,8 @@ export type OrmOptions = {
 	request?: RequestOptions;
 };
 
-// Convert the union of a schema map's values into a tuple so the object form of
-// `orm()` resolves to exactly the same `Orm<[...]>` type as the rest-param form.
+// Recurse on the keys of a schema map, then look up each value once. Comparing
+// the concrete table types on every recursion expands the entire graph.
 // Element order is irrelevant: every consumer (`MappedTables`, the lookup
 // helpers, `HasEdgeSchema`) inspects the tuple via `[number]` or a membership
 // check — none depend on ordering.
@@ -127,9 +144,15 @@ type UnionToTuple<U> = [U] extends [never]
 	? []
 	: [...UnionToTuple<Exclude<U, LastOf<U>>>, LastOf<U>];
 
+type Entries<S extends SchemaMap, Keys> = {
+	[I in keyof Keys]: Keys[I] extends keyof S ? S[Keys[I]] : never;
+};
+
 /** The schemas held by a {@link SchemaMap}, as a tuple used as the `Orm` type argument. */
 export type SchemaMapTables<S extends SchemaMap> =
-	UnionToTuple<S[keyof S]> extends infer R extends AnyTable[] ? R : never;
+	Entries<S, UnionToTuple<keyof S>> extends infer R extends AnyTable[]
+		? R
+		: never;
 
 type ValueTupleTypes<V extends readonly unknown[]> = {
 	-readonly [K in keyof V]: ValueType<V[K]>;
@@ -268,7 +291,7 @@ export type TransactionWithModels<
 	): BoundModelConstructor<
 		AttachedModelOf<MappedTables<T>[Tb]> & AnyModelConstructor,
 		MappedTables<T>[Tb],
-		Orm<T, C>
+		Transaction<T>
 	>;
 	withSignal(signal: AbortSignal | undefined): TransactionWithModels<T, C>;
 	validated(enabled?: boolean): TransactionWithModels<T, C>;
@@ -387,7 +410,25 @@ export class Orm<
 	 * ids keep their table type, so graph traversal can start directly from a
 	 * value: `db.value(new RecordId("person", "tobie")).out("authored")`.
 	 */
-	value<const V>(value: V): Actionable<WorkableContext<this>, ValueType<V>> {
+	value<const V>(
+		value: V & CheckedValue<this["tables"], V>,
+	): Actionable<WorkableContext<this>, ValueType<V>> {
+		let checked: unknown = value;
+		const source: SchemaMap = this.tables;
+		if (value instanceof RecordId) {
+			const table = source[value.table.name];
+			if (table) checked = recordFor(table, value);
+		} else if (
+			value &&
+			typeof value === "object" &&
+			!isWorkable(value) &&
+			"id" in value &&
+			value.id instanceof RecordId
+		) {
+			const table = source[value.id.table.name];
+			if (hasDescriptor(table))
+				checked = { ...value, id: recordFor(table, value.id) };
+		}
 		const ctx = {
 			orm: this,
 			id: Symbol(),
@@ -396,7 +437,7 @@ export class Orm<
 			intoWorkable(
 				ctx,
 				typeFromValue(value) as ValueType<V>,
-				value as ValueType<V>["infer"],
+				checked as ValueType<V>["infer"],
 			),
 		);
 	}
@@ -448,11 +489,19 @@ export class Orm<
 	select<
 		C extends WorkableContext<this>,
 		Tb extends keyof this["tables"] & string,
-	>(rid: RecordId<Tb>): SelectQuery<this, C, Tb>;
+	>(
+		rid: RecordId<Tb> & IdOf<this["tables"][NoInfer<Tb>]>,
+	): SelectQuery<this, C, Tb>;
 	select<
 		C extends WorkableContext<this>,
 		Tb extends keyof this["tables"] & string,
 	>(rid: Workable<C, RecordType<Tb>>): SelectQuery<this, C, Tb>;
+	select<
+		C extends WorkableContext<this>,
+		Tb extends keyof this["tables"] & string,
+	>(
+		range: RecordIdRange<Tb> & RangeFor<this["tables"][NoInfer<Tb>]>,
+	): SelectQuery<this, C, Tb>;
 	// Graph-traversal step (e.g. `user.out("authored")`)
 	select<
 		C extends WorkableContext<this>,
@@ -461,7 +510,11 @@ export class Orm<
 	select<
 		C extends WorkableContext<this>,
 		Tb extends keyof this["tables"] & string,
-	>(tb: Tb, id: RecordIdValue): SelectQuery<this, C, Tb>;
+		const K extends KeyOf<this["tables"][NoInfer<Tb>]>,
+	>(
+		tb: Tb & SingleTable<Tb>,
+		id: K & ExactKey<K, KeyOf<this["tables"][NoInfer<Tb>]>>,
+	): SelectQuery<this, C, Tb>;
 
 	// Method
 	select<
@@ -472,15 +525,25 @@ export class Orm<
 			| Tb
 			| readonly Tb[]
 			| RecordId<Tb>
+			| RecordIdRange<Tb>
 			| Workable<C, RecordType<Tb> | GraphType<Tb>>,
-		id?: RecordIdValue,
+		...keys: [] | [unknown]
 	) {
-		if (tb instanceof RecordId) return new SelectQuery(this, tb);
+		if (tb instanceof RecordId) {
+			return new SelectQuery(this, recordFor(this.tables[tb.table.name], tb));
+		}
+		if (tb instanceof RecordIdRange)
+			return new SelectQuery(
+				this,
+				checkedRange(this.tables[tb.table.name], tb),
+			);
 		if (Array.isArray(tb)) return new SelectQuery(this, tb as readonly Tb[]);
 		if (isWorkable(tb))
 			return new SelectQuery(this, tb as Workable<C, RecordType<Tb>>);
-		if (id === undefined) return new SelectQuery(this, tb as Tb);
-		return new SelectQuery(this, new RecordId(tb as Tb, id));
+		return new SelectQuery(
+			this,
+			targetOf(tb as Tb, this.tables[tb as Tb], keys),
+		);
 	}
 
 	/**
@@ -503,7 +566,9 @@ export class Orm<
 	live<
 		C extends WorkableContext<this>,
 		Tb extends keyof this["tables"] & string,
-	>(rid: RecordId<Tb>): LiveQuery<this, C, Tb>;
+	>(
+		rid: RecordId<Tb> & IdOf<this["tables"][NoInfer<Tb>]>,
+	): LiveQuery<this, C, Tb>;
 	live<
 		C extends WorkableContext<this>,
 		Tb extends keyof this["tables"] & string,
@@ -511,18 +576,26 @@ export class Orm<
 	live<
 		C extends WorkableContext<this>,
 		Tb extends keyof this["tables"] & string,
-	>(tb: Tb, id: RecordIdValue): LiveQuery<this, C, Tb>;
+		const K extends KeyOf<this["tables"][NoInfer<Tb>]>,
+	>(
+		tb: Tb & SingleTable<Tb>,
+		id: K & ExactKey<K, KeyOf<this["tables"][NoInfer<Tb>]>>,
+	): LiveQuery<this, C, Tb>;
 
 	// Method
 	live<
 		C extends WorkableContext<this>,
 		Tb extends keyof this["tables"] & string,
-	>(tb: Tb | RecordId<Tb> | Workable<C, RecordType<Tb>>, id?: RecordIdValue) {
-		if (tb instanceof RecordId) return new LiveQuery(this, tb);
+	>(
+		tb: Tb | RecordId<Tb> | Workable<C, RecordType<Tb>>,
+		...keys: [] | [unknown]
+	) {
+		if (tb instanceof RecordId) {
+			return new LiveQuery(this, recordFor(this.tables[tb.table.name], tb));
+		}
 		if (isWorkable(tb))
 			return new LiveQuery(this, tb as Workable<C, RecordType<Tb>>);
-		if (id === undefined) return new LiveQuery(this, tb as Tb);
-		return new LiveQuery(this, new RecordId(tb as Tb, id));
+		return new LiveQuery(this, targetOf(tb as Tb, this.tables[tb as Tb], keys));
 	}
 
 	/**
@@ -541,14 +614,25 @@ export class Orm<
 	create<
 		C extends WorkableContext<this>,
 		Tb extends keyof this["tables"] & string,
-	>(tb: Tb, id: RecordIdValue): CreateQuery<this, C, Tb>;
+		const K extends KeyOf<this["tables"][NoInfer<Tb>]>,
+	>(
+		tb: Tb & SingleTable<Tb>,
+		id: K & ExactKey<K, KeyOf<this["tables"][NoInfer<Tb>]>>,
+	): CreateQuery<this, C, Tb>;
 
 	// Method
 	create<
 		_C extends WorkableContext<this>,
 		Tb extends keyof this["tables"] & string,
-	>(tb: Tb, id?: RecordIdValue) {
-		return new CreateQuery(this, tb, id);
+	>(tb: Tb, ...keys: [] | [unknown]) {
+		return new CreateQuery(
+			this,
+			tb,
+			keys.length === 0 ||
+				(keys[0] === undefined && !hasDescriptor(this.tables[tb]))
+				? undefined
+				: keyFor(this.tables[tb], keys[0]),
+		);
 	}
 
 	/**
@@ -561,7 +645,10 @@ export class Orm<
 	insert<
 		C extends WorkableContext<this>,
 		Tb extends keyof this["tables"] & string,
-	>(tb: Tb, data: unknown | unknown[]): InsertQuery<this, C, Tb>;
+	>(
+		tb: Tb & SingleTable<Tb>,
+		data: InsertData<this["tables"][NoInfer<Tb>]>,
+	): InsertQuery<this, C, Tb>;
 
 	// INSERT without data (for VALUES syntax)
 	insert<
@@ -592,7 +679,9 @@ export class Orm<
 	update<
 		C extends WorkableContext<this>,
 		Tb extends keyof this["tables"] & string,
-	>(rid: RecordId<Tb>): UpdateQuery<this, C, Tb>;
+	>(
+		rid: RecordId<Tb> & IdOf<this["tables"][NoInfer<Tb>]>,
+	): UpdateQuery<this, C, Tb>;
 	update<
 		C extends WorkableContext<this>,
 		Tb extends keyof this["tables"] & string,
@@ -600,18 +689,29 @@ export class Orm<
 	update<
 		C extends WorkableContext<this>,
 		Tb extends keyof this["tables"] & string,
-	>(tb: Tb, id: RecordIdValue): UpdateQuery<this, C, Tb>;
+		const K extends KeyOf<this["tables"][NoInfer<Tb>]>,
+	>(
+		tb: Tb & SingleTable<Tb>,
+		id: K & ExactKey<K, KeyOf<this["tables"][NoInfer<Tb>]>>,
+	): UpdateQuery<this, C, Tb>;
 
 	// Method
 	update<
 		C extends WorkableContext<this>,
 		Tb extends keyof this["tables"] & string,
-	>(tb: Tb | RecordId<Tb> | Workable<C, RecordType<Tb>>, id?: RecordIdValue) {
-		if (tb instanceof RecordId) return new UpdateQuery(this, tb);
+	>(
+		tb: Tb | RecordId<Tb> | Workable<C, RecordType<Tb>>,
+		...keys: [] | [unknown]
+	) {
+		if (tb instanceof RecordId) {
+			return new UpdateQuery(this, recordFor(this.tables[tb.table.name], tb));
+		}
 		if (isWorkable(tb))
 			return new UpdateQuery(this, tb as Workable<C, RecordType<Tb>>);
-		if (id === undefined) return new UpdateQuery(this, tb as Tb);
-		return new UpdateQuery(this, new RecordId(tb as Tb, id));
+		return new UpdateQuery(
+			this,
+			targetOf(tb as Tb, this.tables[tb as Tb], keys),
+		);
 	}
 
 	/**
@@ -629,7 +729,9 @@ export class Orm<
 	delete<
 		C extends WorkableContext<this>,
 		Tb extends keyof this["tables"] & string,
-	>(rid: RecordId<Tb>): DeleteQuery<this, C, Tb>;
+	>(
+		rid: RecordId<Tb> & IdOf<this["tables"][NoInfer<Tb>]>,
+	): DeleteQuery<this, C, Tb>;
 	delete<
 		C extends WorkableContext<this>,
 		Tb extends keyof this["tables"] & string,
@@ -637,18 +739,29 @@ export class Orm<
 	delete<
 		C extends WorkableContext<this>,
 		Tb extends keyof this["tables"] & string,
-	>(tb: Tb, id: RecordIdValue): DeleteQuery<this, C, Tb>;
+		const K extends KeyOf<this["tables"][NoInfer<Tb>]>,
+	>(
+		tb: Tb & SingleTable<Tb>,
+		id: K & ExactKey<K, KeyOf<this["tables"][NoInfer<Tb>]>>,
+	): DeleteQuery<this, C, Tb>;
 
 	// Method
 	delete<
 		C extends WorkableContext<this>,
 		Tb extends keyof this["tables"] & string,
-	>(tb: Tb | RecordId<Tb> | Workable<C, RecordType<Tb>>, id?: RecordIdValue) {
-		if (tb instanceof RecordId) return new DeleteQuery(this, tb);
+	>(
+		tb: Tb | RecordId<Tb> | Workable<C, RecordType<Tb>>,
+		...keys: [] | [unknown]
+	) {
+		if (tb instanceof RecordId) {
+			return new DeleteQuery(this, recordFor(this.tables[tb.table.name], tb));
+		}
 		if (isWorkable(tb))
 			return new DeleteQuery(this, tb as Workable<C, RecordType<Tb>>);
-		if (id === undefined) return new DeleteQuery(this, tb as Tb);
-		return new DeleteQuery(this, new RecordId(tb as Tb, id));
+		return new DeleteQuery(
+			this,
+			targetOf(tb as Tb, this.tables[tb as Tb], keys),
+		);
 	}
 
 	/**
@@ -666,7 +779,9 @@ export class Orm<
 	upsert<
 		C extends WorkableContext<this>,
 		Tb extends keyof this["tables"] & string,
-	>(rid: RecordId<Tb>): UpsertQuery<this, C, Tb>;
+	>(
+		rid: RecordId<Tb> & IdOf<this["tables"][NoInfer<Tb>]>,
+	): UpsertQuery<this, C, Tb>;
 	upsert<
 		C extends WorkableContext<this>,
 		Tb extends keyof this["tables"] & string,
@@ -674,18 +789,29 @@ export class Orm<
 	upsert<
 		C extends WorkableContext<this>,
 		Tb extends keyof this["tables"] & string,
-	>(tb: Tb, id: RecordIdValue): UpsertQuery<this, C, Tb>;
+		const K extends KeyOf<this["tables"][NoInfer<Tb>]>,
+	>(
+		tb: Tb & SingleTable<Tb>,
+		id: K & ExactKey<K, KeyOf<this["tables"][NoInfer<Tb>]>>,
+	): UpsertQuery<this, C, Tb>;
 
 	// Method
 	upsert<
 		C extends WorkableContext<this>,
 		Tb extends keyof this["tables"] & string,
-	>(tb: Tb | RecordId<Tb> | Workable<C, RecordType<Tb>>, id?: RecordIdValue) {
-		if (tb instanceof RecordId) return new UpsertQuery(this, tb);
+	>(
+		tb: Tb | RecordId<Tb> | Workable<C, RecordType<Tb>>,
+		...keys: [] | [unknown]
+	) {
+		if (tb instanceof RecordId) {
+			return new UpsertQuery(this, recordFor(this.tables[tb.table.name], tb));
+		}
 		if (isWorkable(tb))
 			return new UpsertQuery(this, tb as Workable<C, RecordType<Tb>>);
-		if (id === undefined) return new UpsertQuery(this, tb as Tb);
-		return new UpsertQuery(this, new RecordId(tb as Tb, id));
+		return new UpsertQuery(
+			this,
+			targetOf(tb as Tb, this.tables[tb as Tb], keys),
+		);
 	}
 
 	/**
@@ -703,8 +829,8 @@ export class Orm<
 		Edge extends keyof this["tables"] & string,
 	>(
 		edge: Edge,
-		from: RelateEndpoint<C>,
-		to: RelateEndpoint<C>,
+		from: Endpoints<C, this["tables"][NoInfer<Edge>], "in">,
+		to: Endpoints<C, this["tables"][NoInfer<Edge>], "out">,
 	): RelateQuery<this, C, Edge>;
 
 	// Method
@@ -712,13 +838,6 @@ export class Orm<
 		C extends WorkableContext<this>,
 		Edge extends keyof this["tables"] & string,
 	>(edge: Edge, from: RelateEndpoint<C>, to: RelateEndpoint<C>) {
-		const edgeSchema = this.tables[edge];
-
-		// Validate it's an EdgeSchema
-		if (!(edgeSchema instanceof EdgeSchema)) {
-			throw new OrmError(`"${edge}" is not an edge table`);
-		}
-
 		return new RelateQuery(this, edge, from, to);
 	}
 
@@ -737,9 +856,14 @@ export class Orm<
 	 * ```
 	 */
 	run<P extends AbstractType[], R extends AbstractType>(
+		this: [C] extends [AnyConnection] ? this : never,
 		fn: FunctionCallable<P, R>,
 		args?: InferParams<P>,
 	): Promise<R["infer"]> {
+		// An untyped call must fail before validation, decoding or dispatch.
+		if (!("withTransaction" in this.surreal)) {
+			return Promise.reject(functionRefusal(this.surreal));
+		}
 		const schema = fn.schema;
 		const check = (): void => {
 			if (!this.validation) return;
@@ -750,14 +874,7 @@ export class Orm<
 			);
 		};
 		return runFacade(this.surreal, this.request, (port) =>
-			runFunction(
-				schema.name,
-				args as unknown[] | undefined,
-				schema.returns,
-				check,
-				port,
-				{},
-			),
+			runFunction(schema.name, args, schema.returns, check, port, {}),
 		);
 	}
 

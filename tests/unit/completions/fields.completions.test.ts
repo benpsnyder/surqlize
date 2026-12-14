@@ -1,5 +1,5 @@
-import { beforeAll, describe, test } from "bun:test";
-import { expectCompletions, warmCompletions } from "./harness";
+import { describe } from "bun:test";
+import { completionTests } from "./harness";
 
 const SCHEMA = `
 import { orm, t, table } from "./src";
@@ -24,115 +24,144 @@ const db = orm(client, designer, product, user, post);
 void [db];
 `;
 
-beforeAll(() => warmCompletions(SCHEMA));
+const check = completionTests(SCHEMA);
 
 describe("field-name autocomplete", () => {
-	test("a projection row exposes the table's fields", () => {
-		expectCompletions(`db.select("user").return((row) => ({ x: row.| }))`)
-			.toSuggest("name", "age")
-			.notToSuggest("title");
-	});
+	check(
+		"a projection row exposes the table's fields",
+		`db.select("user").return((row) => ({ x: row.| }))`,
+		(suggestions) => {
+			suggestions.toSuggest("name", "age").notToSuggest("title");
+		},
+	);
 
-	test("a nested object field exposes its subfields", () => {
-		expectCompletions(`db.select("user").return((row) => ({ x: row.name.| }))`)
-			.toSuggest("first", "last")
-			.notToSuggest("age");
-	});
+	check(
+		"a nested object field exposes its subfields",
+		`db.select("user").return((row) => ({ x: row.name.| }))`,
+		(suggestions) => {
+			suggestions.toSuggest("first", "last").notToSuggest("age");
+		},
+	);
 
-	test("a where callback row exposes the table's fields", () => {
-		expectCompletions(`db.select("user").where((row) => row.|)`).toSuggest(
-			"name",
-			"age",
-		);
-	});
+	check(
+		"a where callback row exposes the table's fields",
+		`db.select("user").where((row) => row.|)`,
+		(suggestions) => {
+			suggestions.toSuggest("name", "age");
+		},
+	);
 
-	test("groupBy suggests field names", () => {
-		expectCompletions(`db.select("user").groupBy("|")`).toSuggest(
-			"name",
-			"age",
-		);
-	});
+	check(
+		"groupBy suggests field names",
+		`db.select("user").groupBy("|")`,
+		(suggestions) => {
+			suggestions.toSuggest("name", "age");
+		},
+	);
 
-	test("orderBy suggests field names", () => {
-		expectCompletions(`db.select("user").orderBy("|")`).toSuggest(
-			"name",
-			"age",
-		);
-	});
+	check(
+		"orderBy suggests field names",
+		`db.select("user").orderBy("|")`,
+		(suggestions) => {
+			suggestions.toSuggest("name", "age");
+		},
+	);
 
-	test("insert fields() suggests field names", () => {
-		expectCompletions(`db.insert("user").fields(["|"])`).toSuggest(
-			"name",
-			"age",
-		);
-	});
+	check(
+		"insert fields() suggests field names",
+		`db.insert("user").fields(["|"])`,
+		(suggestions) => {
+			suggestions.toSuggest("name", "age");
+		},
+	);
 
-	test("update unset() suggests field names", () => {
-		expectCompletions(`db.update("user").unset(["|"])`).toSuggest(
-			"name",
-			"age",
-		);
-	});
+	check(
+		"update unset() suggests field names",
+		`db.update("user").unset(["|"])`,
+		(suggestions) => {
+			suggestions.toSuggest("name", "age");
+		},
+	);
 
 	// ─── #37 — record-link field access ──────────────────────────────────────
 
-	test("a record-link field exposes the linked table's fields", () => {
-		expectCompletions(`db.select("user").where((row) => row.favourite.|)`)
-			.toSuggest("designer", "createdAt")
-			.notToSuggest("name", "age");
-	});
+	check(
+		"a record-link field exposes the linked table's fields",
+		`db.select("user").where((row) => row.favourite.|)`,
+		(suggestions) => {
+			suggestions
+				.toSuggest("designer", "createdAt")
+				.notToSuggest("name", "age");
+		},
+	);
 
-	test("chained record links expose the deeper table's fields", () => {
-		expectCompletions(
-			`db.select("user").where((row) => row.favourite.designer.|)`,
-		).toSuggest("displayName");
-	});
+	check(
+		"chained record links expose the deeper table's fields",
+		`db.select("user").where((row) => row.favourite.designer.|)`,
+		(suggestions) => {
+			suggestions.toSuggest("displayName");
+		},
+	);
 
 	// ─── #36 — array element access ──────────────────────────────────────────
 
-	test("an array field offers element accessors", () => {
-		expectCompletions(
-			`db.select("user").where((row) => row.carts.|)`,
-		).toSuggest("at", "len");
-	});
+	check(
+		"an array field offers element accessors",
+		`db.select("user").where((row) => row.carts.|)`,
+		(suggestions) => {
+			suggestions.toSuggest("at", "len");
+		},
+	);
 
-	test("a bracket-indexed array element exposes its object fields", () => {
-		expectCompletions(`db.select("user").where((row) => row.carts[0].|)`)
-			.toSuggest("total", "label")
-			.notToSuggest("name");
-	});
+	check(
+		"a bracket-indexed array element exposes its object fields",
+		`db.select("user").where((row) => row.carts[0].|)`,
+		(suggestions) => {
+			suggestions.toSuggest("total", "label").notToSuggest("name");
+		},
+	);
 
-	test("an .at(index) array element exposes its object fields", () => {
-		expectCompletions(
-			`db.select("user").where((row) => row.carts.at(0).|)`,
-		).toSuggest("total", "label");
-	});
+	check(
+		"an .at(index) array element exposes its object fields",
+		`db.select("user").where((row) => row.carts.at(0).|)`,
+		(suggestions) => {
+			suggestions.toSuggest("total", "label");
+		},
+	);
 
 	// ─── #39 — row.extend({ … }) ─────────────────────────────────────────────
 
-	test("the projection row offers .extend", () => {
-		expectCompletions(`db.select("user").return((row) => row.|)`).toSuggest(
-			"extend",
-		);
-	});
+	check(
+		"the projection row offers .extend",
+		`db.select("user").return((row) => row.|)`,
+		(suggestions) => {
+			suggestions.toSuggest("extend");
+		},
+	);
 
-	test("fields stay suggestable inside an extend({ … }) computed value", () => {
-		expectCompletions(
-			`db.select("user").return((row) => row.extend({ x: row.| }))`,
-		).toSuggest("name", "age");
-	});
+	check(
+		"fields stay suggestable inside an extend({ … }) computed value",
+		`db.select("user").return((row) => row.extend({ x: row.| }))`,
+		(suggestions) => {
+			suggestions.toSuggest("name", "age");
+		},
+	);
 
 	// ─── option<T> accessors ─────────────────────────────────────────────────
 
-	test("an option field offers unwrap / unwrapOr / isNone / isSome", () => {
-		expectCompletions(
-			`db.select("user").where((row) => row.coupons.|)`,
-		).toSuggest("unwrap", "unwrapOr", "isNone", "isSome");
-	});
+	check(
+		"an option field offers unwrap / unwrapOr / isNone / isSome",
+		`db.select("user").where((row) => row.coupons.|)`,
+		(suggestions) => {
+			suggestions.toSuggest("unwrap", "unwrapOr", "isNone", "isSome");
+		},
+	);
 
-	test("unwrap() exposes the inner array's methods", () => {
-		expectCompletions(
-			`db.select("user").where((row) => row.coupons.unwrap().|)`,
-		).toSuggest("at", "len");
-	});
+	check(
+		"unwrap() exposes the inner array's methods",
+		`db.select("user").where((row) => row.coupons.unwrap().|)`,
+		(suggestions) => {
+			suggestions.toSuggest("at", "len");
+		},
+	);
 });

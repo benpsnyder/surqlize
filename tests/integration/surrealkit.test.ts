@@ -11,10 +11,18 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { Effect, Exit, ManagedRuntime } from "effect";
-import { create, param } from "effect-surrealkit/statement";
-import { BoundQuery, DateTime, RecordId, Surreal } from "surrealdb";
-import { orm, t } from "../../src";
+import { Effect, Exit, ManagedRuntime, Schema } from "effect";
+import { create, param, readAs } from "effect-surrealkit/statement";
+import {
+	AccessName,
+	BoundQuery,
+	Database,
+	DateTime,
+	Namespace,
+	RecordId,
+	Surreal,
+} from "surrealdb";
+import { OrmError, orm, t } from "../../src";
 import { orm as effectOrm } from "../../src/effect";
 import {
 	fromStore,
@@ -22,7 +30,7 @@ import {
 	layer,
 	SurrealClient,
 } from "../../src/surrealkit";
-import { store as example } from "../fixtures/surrealkit/example";
+import { store as example, PersonId } from "../fixtures/surrealkit/example";
 import {
 	MemberCreate,
 	type MemberCreate as MemberInput,
@@ -35,7 +43,7 @@ import {
 	onEngine,
 	surrealLayer,
 } from "../helpers/db";
-import { withTestDb } from "./setup";
+import { ENGINE_LACKS, serverTest, withTestDb } from "./setup";
 
 const SCHEMA = readFileSync(
 	join(import.meta.dir, "../fixtures/surrealkit/members/members.surql"),
@@ -227,6 +235,87 @@ describe("surqlize/surrealkit on the Promise API", () => {
 	});
 });
 
+describe("generated projections with restricted fields", () => {
+	const getTestDb = withTestDb({
+		setup: async ({ surreal }) => {
+			await surreal.query(new BoundQuery(SCHEMA));
+		},
+	});
+	serverTest(ENGINE_LACKS.signin)(
+		"aliased visible fields respect record permissions",
+		async () => {
+			const { surreal } = getTestDb();
+			await orm(surreal, tables)
+				.create("member", "reader")
+				.content(member("reader", 11));
+			await surreal.query("CREATE viewer:reader SET name = 'reader'");
+			const [ns, database] = await surreal.query(
+				"RETURN session::ns(); RETURN session::db()",
+				{
+					decoder: Schema.Tuple([Schema.String, Schema.String]),
+				},
+			);
+			const reader = await surreal.newSession({
+				namespace: Namespace(ns),
+				database: Database(database),
+			});
+			try {
+				await reader.signin({
+					namespace: Namespace(ns),
+					database: Database(database),
+					access: AccessName("viewer"),
+					variables: { name: "reader" },
+				});
+				const version = await surreal.version();
+				const options = {
+					visibility: "visible",
+					serverVersion: version,
+				} as const;
+				if (/^(?:surrealdb-)?3\.0\./.test(version)) {
+					// On this legacy line choose just the public fields at the source.
+					expect(() => fromTable(MemberTable, options)).toThrow(OrmError);
+					expect(() => fromTable(readAs(MemberTable))).toThrow(OrmError);
+					const publicRows = await orm(reader, tables)
+						.select("member")
+						.where((m) => m.handle.eq("reader"))
+						.return((m) => ({
+							label: m.handle,
+							contact: { bio: m.profile.bio },
+						}));
+					expect(publicRows).toStrictEqual([
+						{ label: "reader", contact: { bio: "bio of reader" } },
+					]);
+				} else {
+					const visible = orm(reader, fromTable(MemberTable, options));
+					const rows = await visible
+						.select("member")
+						.where((m) => m.handle.eq("reader"))
+						.return((m) => ({
+							label: m.handle,
+							contact: { bio: m.profile.bio, privatePhone: m.profile.phone },
+							privateEmail: m.email,
+						}));
+					expect(rows).toStrictEqual([
+						{
+							label: "reader",
+							contact: { bio: "bio of reader", privatePhone: undefined },
+							privateEmail: undefined,
+						},
+					]);
+				}
+				const privileged = await orm(surreal, tables)
+					.select("member")
+					.return((m) => ({ email: m.email, phone: m.profile.phone }));
+				expect(privileged).toEqual([
+					{ email: "reader@example.com", phone: "000" },
+				]);
+			} finally {
+				await reader.close();
+			}
+		},
+	);
+});
+
 describe("relations, withFetch() and computed fields on generated tables", () => {
 	const person = fromTable(example.tables.person)
 		.withFetch("manager")
@@ -266,6 +355,37 @@ describe("relations, withFetch() and computed fields on generated tables", () =>
 		expect(ada?.manager?.name).toBe("Boss");
 		expect(ada?.shout).toBe("ADA");
 
+		const aliases = await db()
+			.select("person")
+			.where((p) => p.name.eq("Ada"))
+			.return((p) => ({
+				key: p.id,
+				supervisor: p.manager,
+				profile: { leader: p.manager },
+				joined: p.created_at,
+			}));
+		const row = aliases[0]!;
+		const key: PersonId = row.key;
+		expect(key).toBeInstanceOf(RecordId);
+		expect(key).toEqual(
+			Schema.decodeUnknownSync(PersonId)(new RecordId("person", "ada")),
+		);
+		expect(row.joined).toBeInstanceOf(DateTime);
+		expect(Object.keys(row).sort()).toEqual([
+			"joined",
+			"key",
+			"profile",
+			"supervisor",
+		]);
+		expect(row.supervisor?.id).toEqual(
+			Schema.decodeUnknownSync(PersonId)(new RecordId("person", "boss")),
+		);
+		expect(row.profile.leader?.id).toEqual(
+			Schema.decodeUnknownSync(PersonId)(new RecordId("person", "boss")),
+		);
+		expect(row.profile.leader?.name).toBe("Boss");
+		expect(row.profile.leader?.created_at).toBeInstanceOf(DateTime);
+
 		await db()
 			.relate(
 				"member_of",
@@ -278,5 +398,38 @@ describe("relations, withFetch() and computed fields on generated tables", () =>
 			.where(($) => $.name.eq("Ada"))
 			.return(($) => ({ teams: $.out("member_of").out("team") }));
 		expect(teams[0]?.teams).toEqual([new RecordId("team", "core")]);
+	});
+	test("a malformed fetched row rejects the entire projection", async () => {
+		const { surreal } = getTestDb();
+		const good = {
+			...personRow("Good"),
+			manager: new RecordId("person", "lead"),
+		};
+		const bad = {
+			...personRow("Wrong"),
+			manager: new RecordId("person", "invalid"),
+		};
+		await surreal.query(
+			new BoundQuery(
+				"CREATE person:lead CONTENT $lead; CREATE person:invalid CONTENT $invalid; CREATE person:good CONTENT $good; CREATE person:wrong CONTENT $bad",
+				{
+					lead: personRow("Lead"),
+					invalid: { ...personRow("Invalid"), score: 101 },
+					good,
+					bad,
+				},
+			),
+		);
+		const rows = orm(surreal, fromTable(example.tables.person))
+			.select("person")
+			.fetch("manager")
+			.where((p) => p.name.eq("Good").or(p.name.eq("Wrong")))
+			.orderBy("name")
+			.return((p) => ({ label: p.name, supervisor: p.manager }));
+		const one = await rows.limit(1);
+		expect(one[0]?.supervisor?.name).toBe("Lead");
+		await expect(rows.execute()).rejects.toMatchObject({
+			_tag: "TypeParseError",
+		});
 	});
 });

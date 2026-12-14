@@ -113,6 +113,32 @@ describe("applyOverlay", () => {
 		expect(out.map((r) => r.title)).toEqual(["A2", "C", "D"]);
 	});
 
+	test("nested merges preserve siblings, remove NONE and replace collections", () => {
+		const previous: Row & {
+			address: { city: string; zip: string; note?: string };
+			tags: Set<string>;
+		} = {
+			...row("a", "A"),
+			address: { city: "old", zip: "100", note: "x" },
+			tags: new Set(["first"]),
+		};
+		const tags = new Set(["second"]);
+		const [shown] = applyOverlay(
+			[previous],
+			[update("a", { address: { city: "new", note: undefined }, tags })],
+			key,
+			true,
+		);
+		expect(shown?.address).toStrictEqual({ city: "new", zip: "100" });
+		expect(shown?.tags).toBe(tags);
+		expect(previous.address).toStrictEqual({
+			city: "old",
+			zip: "100",
+			note: "x",
+		});
+		expect(previous.tags.has("first")).toBe(true);
+	});
+
 	test("leaves rows that no write touches as they were", () => {
 		const rows = [row("a", "A"), row("b", "B")];
 		const out = applyOverlay(rows, [update("a", { title: "x" })], key, true);

@@ -1,5 +1,14 @@
 import { escapeIdent, Table } from "surrealdb";
 import { OrmError } from "../error.ts";
+import {
+	checkDerived,
+	checkWrite,
+	insertData,
+	type UniqueColumns,
+	type ValuesRow,
+	type WritableKeys,
+} from "../schema/arguments";
+import { hasDescriptor } from "../schema/descriptor-key";
 import type { Orm } from "../schema/orm.ts";
 import type { ComputedKeys } from "../schema/table.ts";
 import { type AbstractType, type ArrayType, ObjectType, t } from "../types";
@@ -78,7 +87,9 @@ export class InsertQuery<
 			orm,
 			id: Symbol(),
 		} as C;
-		this._data = data;
+		const table = orm.tables[tb];
+		if (!table) throw new OrmError(`Unknown table "${tb}"`);
+		this._data = data === undefined ? undefined : insertData(table, data);
 	}
 
 	get schema(): E {
@@ -107,18 +118,28 @@ export class InsertQuery<
 	 * @param fields - Column names to insert into.
 	 * @throws {OrmError} If the query was constructed with inline data.
 	 */
-	fields(
-		fields: E extends ObjectType
-			? Exclude<keyof E["schema"], ComputedKeys<E["schema"]>>[]
-			: string[],
-	): this {
+	fields<
+		const Names extends readonly (E extends ObjectType
+			? Exclude<keyof E["schema"] & string, ComputedKeys<E["schema"]>>
+			: string)[],
+	>(fields: Names & UniqueColumns<Names>): this & { readonly columns: Names };
+	fields(fields: readonly string[]): this {
 		if (this._data) {
 			throw new OrmError("Cannot use fields() with object-style insert");
 		}
-		const fields_ = fields as string[];
-		return this.derive((next) => {
-			next._fields = fields_;
+		if (
+			hasDescriptor(this[__ctx].orm.tables[this.tb]) &&
+			new Set(fields).size !== fields.length
+		)
+			throw new OrmError("Duplicate insertion field");
+		if (this._values)
+			throw new OrmError("Cannot change INSERT fields after values()");
+		checkDerived(this[__ctx].orm.tables[this.tb], fields);
+		const columns = [...fields];
+		const next = this.derive((query) => {
+			query._fields = columns;
 		});
+		return Object.assign(next, { columns: Object.freeze(columns) });
 	}
 
 	/**
@@ -129,6 +150,13 @@ export class InsertQuery<
 	 * @throws {OrmError} If {@link fields} has not been called first.
 	 * @throws {OrmError} If any row length does not match the field count.
 	 */
+	values(
+		...rows: this extends {
+			readonly columns: infer F extends readonly string[];
+		}
+			? ValuesRow<O["tables"][T], F>[]
+			: unknown[][]
+	): this;
 	values(...rows: unknown[][]): this {
 		if (this._data) {
 			throw new OrmError("Cannot use values() with object-style insert");
@@ -146,8 +174,21 @@ export class InsertQuery<
 			}
 		}
 
+		const table = this[__ctx].orm.tables[this.tb];
+		const fields = this._fields;
+		const values = !hasDescriptor(table)
+			? rows
+			: rows.map((row) => {
+					const encoded = insertData(
+						table,
+						Object.fromEntries(fields.map((key, i) => [key, row[i]])),
+					);
+					if (!encoded || typeof encoded !== "object")
+						throw new OrmError("Expected an encoded record");
+					return fields.map((key) => Reflect.get(encoded, key));
+				});
 		return this.derive((next) => {
-			next._values = [...(next._values ?? []), ...rows];
+			next._values = [...(next._values ?? []), ...values];
 		});
 	}
 
@@ -175,9 +216,10 @@ export class InsertQuery<
 	 * @throws {OrmError} If {@link ignore} has already been called.
 	 */
 	onDuplicate(
-		updates: E extends ObjectType
+		updates: (E extends ObjectType
 			? Partial<SetData<E>>
-			: Record<string, unknown>,
+			: Record<string, unknown>) &
+			WritableKeys<O["tables"][T]>,
 	): InsertQuery<
 		O,
 		C,
@@ -190,6 +232,7 @@ export class InsertQuery<
 			throw new OrmError("Cannot use both ignore() and onDuplicate()");
 		}
 
+		checkWrite(this[__ctx].orm.tables, this.tb, { _set: updates });
 		const processedData = processSetOperators(
 			updates as Record<string, unknown>,
 		);
@@ -261,6 +304,15 @@ export class InsertQuery<
 		};
 		const issues: ValidationIssue[] = [];
 
+		if (hasDescriptor(orm.tables[this.tb])) {
+			// Object and VALUES inserts both use the generated create codec.
+			if (this._onDuplicate)
+				throwIfInvalid(
+					checkSet(schema, this._onDuplicate, options.computed),
+					this.tb,
+				);
+			return;
+		}
 		if (this._data !== undefined) {
 			if (Array.isArray(this._data)) {
 				this._data.forEach((row, i) => {

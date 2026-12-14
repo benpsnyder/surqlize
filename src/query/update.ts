@@ -1,4 +1,11 @@
 import { type RecordId, Table } from "surrealdb";
+import {
+	checkWrite,
+	type FixedKeys,
+	inputFor,
+	type OperationInput,
+	type WritableKeys,
+} from "../schema/arguments";
 import type { Orm } from "../schema/orm.ts";
 import {
 	type AbstractType,
@@ -141,7 +148,7 @@ export class UpdateQuery<
 	 * so those are typed as optional in the result.
 	 */
 	set<const D extends E extends ObjectType ? Partial<SetData<E>> : never>(
-		data: D,
+		data: D & WritableKeys<O["tables"][T]>,
 	): UpdateQuery<O, C, T, E, Only, Written<W, "set", D>, FE> {
 		return this.derive((next) => {
 			applySet(next, data as Record<string, unknown>);
@@ -151,7 +158,7 @@ export class UpdateQuery<
 	/** Remove fields from the record. Removed fields are absent from the result. */
 	unset<
 		const F extends readonly (E extends ObjectType
-			? keyof E["schema"] & string
+			? Exclude<keyof E["schema"] & string, FixedKeys<O["tables"][T]>>
 			: string)[],
 	>(
 		fields: F,
@@ -188,11 +195,20 @@ export class UpdateQuery<
 	}
 
 	/** Replace the record with the given fields, so the other fields are gone. */
-	content<const D extends Partial<WriteData<E, "accept">>>(
-		data: D,
+	content<
+		const D extends OperationInput<
+			O["tables"][T],
+			"content",
+			Partial<WriteData<E, "accept">>
+		>,
+	>(
+		data: D & WritableKeys<O["tables"][T]>,
 	): UpdateQuery<O, C, T, E, Only, Written<NoWrite, "replace", D>, FE> {
 		return this.derive((next) => {
-			applyContent(next, data);
+			applyContent(
+				next,
+				inputFor(this[__ctx].orm.tables, this.tb, "content", data),
+			);
 		}) as unknown as UpdateQuery<
 			O,
 			C,
@@ -204,11 +220,20 @@ export class UpdateQuery<
 		>;
 	}
 
-	merge<const D extends Partial<WriteData<E, "accept">>>(
-		data: D,
+	merge<
+		const D extends OperationInput<
+			O["tables"][T],
+			"merge",
+			Partial<WriteData<E, "accept">>
+		>,
+	>(
+		data: D & WritableKeys<O["tables"][T]>,
 	): UpdateQuery<O, C, T, E, Only, Written<W, "set", D>, FE> {
 		return this.derive((next) => {
-			applyMerge(next, data);
+			applyMerge(
+				next,
+				inputFor(this[__ctx].orm.tables, this.tb, "merge", data),
+			);
 		}) as unknown as UpdateQuery<O, C, T, E, Only, Written<W, "set", D>, FE>;
 	}
 
@@ -237,11 +262,20 @@ export class UpdateQuery<
 	}
 
 	/** Replace the record. The other fields of the record are gone. */
-	replace<const D extends Partial<WriteData<E, "accept">>>(
-		data: D,
+	replace<
+		const D extends OperationInput<
+			O["tables"][T],
+			"content",
+			Partial<WriteData<E, "accept">>
+		>,
+	>(
+		data: D & WritableKeys<O["tables"][T]>,
 	): UpdateQuery<O, C, T, E, Only, Written<NoWrite, "replace", D>, FE> {
 		return this.derive((next) => {
-			applyReplace(next, data);
+			applyReplace(
+				next,
+				inputFor(this[__ctx].orm.tables, this.tb, "content", data),
+			);
 		}) as unknown as UpdateQuery<
 			O,
 			C,
@@ -358,6 +392,7 @@ export class UpdateQuery<
 	}
 
 	[__display](inp: DisplayContext) {
+		checkWrite(this[__ctx].orm.tables, this.tb, this);
 		const ctx = displayContext({
 			...inp,
 			contextId: this[__ctx].id,

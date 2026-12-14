@@ -34,18 +34,20 @@ export type QueryResult<
  * awaited to execute against SurrealDB.
  *
  * @typeParam C - The workable context (carries the ORM reference).
- * @typeParam T - The result type of the query.
+ * @typeParam T - The schema a query exposes when composed as an expression.
+ * @typeParam Result - The decoded value of a complete result.
  */
 export abstract class Query<
 	C extends WorkableContext = WorkableContext,
 	T extends AbstractType = AbstractType,
+	Result = T["infer"],
 > implements Workable<C, T>
 {
 	abstract [__ctx]: C;
 	abstract [__display](ctx: DisplayContext): string;
-	abstract [__type]: T;
+	abstract [__type]: T & { parse(value: unknown): Result };
 
-	type = undefined as unknown as T["infer"];
+	type!: Result;
 	/** When true, result parsing is skipped (used by RETURN DIFF). */
 	protected _skipParse = false;
 	/**
@@ -85,13 +87,14 @@ export abstract class Query<
 	protected validateInput(): void {}
 
 	/** Type-guard that checks whether a value matches this query's result type. */
-	validate(value: unknown): value is T["infer"] {
+	validate(value: unknown): value is Result {
 		return this[__type].validate(value);
 	}
 
 	/** Parse and validate a raw query result against this query's result type. */
-	parse(value: unknown): T["infer"] {
-		const parsed = this[__type].parse(value);
+	parse(value: unknown): Result {
+		const schema: { parse(value: unknown): Result } = this[__type];
+		const parsed = schema.parse(value);
 		bindModelContexts(parsed, this[__type], this[__ctx].orm);
 		return parsed;
 	}
@@ -101,10 +104,10 @@ export abstract class Query<
 	 * Most queries parse through the runtime schema, while a few modes such as
 	 * `RETURN DIFF` intentionally bypass parse.
 	 */
-	parseResult(value: unknown): T["infer"] {
-		if (this._skipParse) return value as T["infer"];
+	parseResult(value: unknown): Result {
+		if (this._skipParse) return value as Result;
 		if (this._lenient) {
-			const parsed = parseWritten(this[__type], value) as T["infer"];
+			const parsed = parseWritten(this[__type], value) as Result;
 			bindModelContexts(parsed, this[__type], this[__ctx].orm);
 			return parsed;
 		}

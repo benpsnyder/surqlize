@@ -38,7 +38,7 @@ A type-safe TypeScript ORM for SurrealDB that provides full type inference, a fl
 
 ## surqlize 1.0 alpha
 
-This fork proposes surqlize 1.0 on the Effect-native `surrealdb` SDK. The alpha.5 candidate uses SDK 3.0.0-alpha.6. See [Installation](#installation) for package refs and [the roadmap](v1/ROADMAP.md) for remaining work.
+This fork proposes surqlize 1.0 on the Effect-native `surrealdb` SDK. The alpha.6 candidate uses SDK 3.0.0-alpha.8. See [Installation](#installation) for package refs and [the roadmap](v1/ROADMAP.md) for remaining work.
 
 What changed for you, coming from surqlize on `surrealdb` 2.x (each change, with a before and after, is in [`MIGRATING.md`](MIGRATING.md)):
 
@@ -66,28 +66,28 @@ The query builder and the schema work as they did. Three things differ, each in 
 
 ## Installation
 
-The examples target the alpha.5 package tag. Until the tag exists, test the candidate from a local build with `bun ci` and `bun scripts/check-consumers.ts`. The script packs the build and checks it from temporary projects with and without the optional peers.
+The examples target the alpha.6 package tag. Until the tag exists, test the candidate from a local build with `bun ci` and `bun scripts/check-consumers.ts`. The script packs the build and checks it from temporary projects with and without the optional peers.
 
 surqlize 1.0 and the `surrealdb` 3.0 SDK are not on npm. Each installs from git, from a package ref: a tag whose commit holds only the built package, with no scripts and no development dependencies. Neither needs a build step or a build allowance.
 
 | Package | From |
 | --- | --- |
-| `surqlize` | `github:benpsnyder/surqlize#surqlize-1.0.0-alpha.5` |
-| `surrealdb` | `github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.6` |
+| `surqlize` | `github:benpsnyder/surqlize#surqlize-1.0.0-alpha.6` |
+| `surrealdb` | `github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.8` |
 | `effect` | npm, `^4.1.7` |
-| `@surrealdb/node`, the embedded engine, if you use it | `github:benpsnyder/surrealdb.js#surrealdb-node-4.0.0-1e43cdd00c54` |
+| `@surrealdb/node`, the embedded engine, if you use it | `github:benpsnyder/surrealdb.js#surrealdb-node-4.0.0-10bc4159c9b9` |
 | `@surrealdb/node-native`, the engine's native addon | npm, `4.0.2` |
-| `effect-surrealkit`, for `surqlize/surrealkit`, if you use it | `github:benpsnyder/surrealkit#effect-surrealkit-1.0.0-rc.7` |
+| `effect-surrealkit`, for `surqlize/surrealkit`, if you use it | `github:benpsnyder/surrealkit#effect-surrealkit-1.0.0-rc.8` |
 
 ### Bun
 
 ```bash
-bun add surqlize@github:benpsnyder/surqlize#surqlize-1.0.0-alpha.5 \
-  surrealdb@github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.6 \
+bun add surqlize@github:benpsnyder/surqlize#surqlize-1.0.0-alpha.6 \
+  surrealdb@github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.8 \
   effect@^4.1.7
 
 # The embedded engine, if you use it
-bun add @surrealdb/node@github:benpsnyder/surrealdb.js#surrealdb-node-4.0.0-1e43cdd00c54 \
+bun add @surrealdb/node@github:benpsnyder/surrealdb.js#surrealdb-node-4.0.0-10bc4159c9b9 \
   @surrealdb/node-native@4.0.2
 ```
 
@@ -103,10 +103,10 @@ packages:
 
 catalogs:
   surreal:
-    surqlize: github:benpsnyder/surqlize#surqlize-1.0.0-alpha.5
-    surrealdb: github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.6
+    surqlize: github:benpsnyder/surqlize#surqlize-1.0.0-alpha.6
+    surrealdb: github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.8
     effect: ^4.1.7
-    "@surrealdb/node": github:benpsnyder/surrealdb.js#surrealdb-node-4.0.0-1e43cdd00c54
+    "@surrealdb/node": github:benpsnyder/surrealdb.js#surrealdb-node-4.0.0-10bc4159c9b9
     "@surrealdb/node-native": 4.0.2
 ```
 
@@ -138,10 +138,10 @@ A package ref is made from a commit with `bun run package-ref <commit> [--tag <n
   features degrade or are unavailable on older servers; for example, filtering
   or projecting a live query relies on query parameters that require **server ≥
   3.0** (`FETCH` requires ≥ 2.2.0).
-- **`surrealdb` JavaScript SDK 3.0 (`^3.0.0-alpha.3`)** and **`effect`
+- **`surrealdb` JavaScript SDK 3.0 (`^3.0.0-alpha.8`)** and **`effect`
   `^4.1.7`**, its peer — both declared as peer dependencies, so install them
   alongside surqlize. (The SDK and the server are versioned independently.)
-- **TypeScript 5.9 or later** with strict checking, matching the SDK's minimum. CI also exercises the TypeScript 7.1 beta and release candidate. The SDK alpha.6 peer range includes the beta and may warn on the release candidate.
+- **TypeScript 5.9 or later** with strict checking, matching the SDK's minimum. CI also exercises the TypeScript 7.1 beta and release candidate. The beta is an admitted peer. CI runs the release candidate as an external compiler.
 
 ### One copy of `surrealdb`
 
@@ -207,7 +207,7 @@ type Result = t.infer<typeof query>;
 `@surrealdb/node` runs SurrealDB inside your process, in Node.js 22.19 or later, Bun or Deno, with no server. In the 3.0 client an engine is a transport layer: put `Surreal.layer` on `NodeEngine.layer({ storage })` and connect that layer. `@surrealdb/node-native` is the engine itself; 4.0.2 embeds SurrealDB 4.0.2, and installs its platform's build with no build step.
 
 ```bash
-bun add @surrealdb/node@github:benpsnyder/surrealdb.js#surrealdb-node-4.0.0-1e43cdd00c54 @surrealdb/node-native@4.0.2
+bun add @surrealdb/node@github:benpsnyder/surrealdb.js#surrealdb-node-4.0.0-10bc4159c9b9 @surrealdb/node-native@4.0.2
 ```
 
 ```typescript
@@ -1257,6 +1257,8 @@ const tags = t.array(t.string(), 10).effectSchema; // a Schema of string[]
 
 ## Custom functions and API endpoints
 
+Call functions on the session. Inside an interactive transaction, execute a typed statement or a bound query through the transaction handle. See [upgrading from alpha.5](MIGRATING.md#from-100-alpha5) for the transaction and generated-key changes.
+
 Describe a `DEFINE FUNCTION` with `fn(name, params, returns)` and call it with `db.run()`, or call a `DEFINE API` endpoint through a typed client from `db.api()`. Both are typed from the description, and results are parsed against the declared types. Define the function or endpoint in the database first; surqlize only calls it.
 
 ```ts
@@ -1313,7 +1315,9 @@ The query's values are bound when it is built, so its statement takes no argumen
 
 ## With surrealkit
 
-[SurrealKit](https://github.com/surrealdb/surrealkit) keeps a project's schema in `.surql` files, and effect-surrealkit emits a module of table descriptors from what the database holds once they are applied. `surqlize/surrealkit` builds surqlize tables from that module, so no field is written twice, and runs effect-surrealkit's statements and surqlize's queries in one transaction. It needs `effect-surrealkit` 1.0.0-rc.3 or later, an optional peer. Why the schema lives on SurrealKit's side: [v1/COMPOSITION.md](v1/COMPOSITION.md).
+Use the rc.8 emitter alongside SDK alpha.8. A generated table carries its key codec, so a tuple must have the declared length and element types. Named components may be supplied as an object in either order. A caller that reads with limited field permissions can choose `fromStore(store, { visibility: "visible", serverVersion: await client.version() })`. The default expects all selected fields. Nested restricted fields require a verified server from 3.1.6. See [the migration guide](MIGRATING.md#from-100-alpha5) for the legacy fallback, projection order and stored-write compatibility.
+
+[SurrealKit](https://github.com/surrealdb/surrealkit) keeps a project's schema in `.surql` files, and effect-surrealkit emits a module of table descriptors from what the database holds once they are applied. `surqlize/surrealkit` builds surqlize tables from that module, so no field is written twice, and runs effect-surrealkit's statements and surqlize's queries in one transaction. It needs `effect-surrealkit` 1.0.0-rc.8 or later, an optional peer. Why the schema lives on SurrealKit's side: [v1/COMPOSITION.md](v1/COMPOSITION.md).
 
 ```typescript illustrative
 import { orm } from "surqlize";

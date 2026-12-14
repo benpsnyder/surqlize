@@ -16,7 +16,12 @@ import {
 	layer,
 	type SurrealClient,
 } from "surqlize/surrealkit";
-import type { Capability, DateTime, RecordId, Surreal } from "surrealdb";
+import {
+	type Capability,
+	type DateTime,
+	RecordId,
+	type Surreal,
+} from "surrealdb";
 import {
 	type Doc,
 	DocTable,
@@ -26,7 +31,6 @@ import {
 	type PersonCreate,
 	type PersonId,
 	PersonTable,
-	type TeamId,
 } from "../../fixtures/surrealkit/example";
 import {
 	type Member,
@@ -90,8 +94,10 @@ describe("a generated table as a surqlize table", () => {
 			profile: { bio: "", phone: "" },
 		};
 		db.create("member").content(input);
-		// @ts-expect-error `handle` is required
-		db.create("member").content({ ...input, handle: undefined });
+		expect(() => {
+			// @ts-expect-error `handle` is required
+			db.create("member").content({ ...input, handle: undefined });
+		}).toThrow("Invalid generated create input");
 		// A field the database fills in (`DEFAULT`) may be left out.
 		const docs = orm(client, fromTable(DocTable));
 		docs.create("doc").content({ body: "b", title: "t" });
@@ -114,18 +120,41 @@ describe("a generated table as a surqlize table", () => {
 		};
 		const created = db.create("person").content(input);
 		expect(created.toString()).toContain("CONTENT");
-		db.upsert("person").content(input);
-		db.update("person").content({} as PersonContent);
+		const replacement: PersonContent = {
+			name: "Ada",
+			email: "ada@example.com",
+			bio: null,
+			address: { city: "London" },
+			score: 50,
+			phones: [{ kind: "home" }],
+			role: "member",
+			tags: new Set(["a"]),
+		};
+		db.upsert("person").content(replacement);
+		db.update("person").content(replacement);
+		expect(() => {
+			// @ts-expect-error A create may omit the role. A replacement must supply it.
+			db.upsert("person").content(input);
+		}).toThrow("Invalid generated content input");
+		db.update("person").merge({ nickname: undefined });
 
 		// What no write may set is still refused.
-		// @ts-expect-error `display` is computed
-		db.create("person").content({ ...input, display: 1 });
-		// @ts-expect-error `touched_at` is excluded from every write
-		db.create("person").content({ ...input, touched_at: {} as DateTime });
-		// @ts-expect-error `id` is the create's argument, not data
-		db.create("person").content({ ...input, id: {} as PersonId });
-		// @ts-expect-error a phone's kind is one of the module's literals
-		db.create("person").content({ ...input, phones: [{ kind: "fax" }] });
+		expect(() => {
+			// @ts-expect-error `display` is computed
+			db.create("person").content({ ...input, display: 1 });
+		}).toThrow("Invalid generated create input");
+		expect(() => {
+			// @ts-expect-error `touched_at` is excluded from every write
+			db.create("person").content({ ...input, touched_at: {} as DateTime });
+		}).toThrow("Invalid generated create input");
+		expect(() => {
+			// @ts-expect-error `id` is the create's argument, not data
+			db.create("person").content({ ...input, id: {} as PersonId });
+		}).toThrow("Invalid generated create input");
+		expect(() => {
+			// @ts-expect-error a phone's kind is one of the module's literals
+			db.create("person").content({ ...input, phones: [{ kind: "fax" }] });
+		}).toThrow("Invalid generated create input");
 	});
 
 	test("a field keeps its literal type, its brand and the SDK's classes", () => {
@@ -178,7 +207,11 @@ describe("relations, withFetch() and computed fields", () => {
 			Equal<(typeof memberOf)["from"], "person" | readonly "person"[]>
 		>();
 		const relate = db
-			.relate("member_of", {} as PersonId, {} as TeamId)
+			.relate(
+				"member_of",
+				new RecordId("person", "one"),
+				new RecordId("team", "first"),
+			)
 			.set({ role: "lead" });
 		expect(relate.toString()).toContain("RELATE");
 	});

@@ -1,4 +1,4 @@
-import { type EdgeFields, EdgeSchema } from "./edge";
+import { EdgeSchema } from "./edge";
 import type { TableSchema } from "./table";
 
 // Helper to determine if array contains at least one EdgeSchema
@@ -7,18 +7,23 @@ type HasEdgeSchema<T extends readonly (EdgeSchema | TableSchema)[]> =
 		infer First extends EdgeSchema | TableSchema,
 		...infer Rest extends readonly (EdgeSchema | TableSchema)[],
 	]
-		? First extends EdgeSchema
+		? First extends { readonly from: unknown; readonly to: unknown }
 			? true
 			: HasEdgeSchema<Rest>
 		: false;
 
-// Helper type to extract schema information
-type ExtractSchemaInfo<T> =
-	T extends EdgeSchema<infer F, infer V, infer To, EdgeFields>
-		? { type: "edge"; from: F; via: V; to: To }
-		: T extends TableSchema<infer Tb>
-			? { type: "table"; table: Tb }
-			: never;
+// The lookup reads names only. Matching a concrete table or edge against its
+// class here also asks the compiler to compare the generated field codecs.
+type EndName<N> = N extends readonly string[] ? N[number] : N;
+type ExtractSchemaInfo<T> = T extends {
+	readonly from: infer F;
+	readonly tb: infer V;
+	readonly to: infer To;
+}
+	? { type: "edge"; from: EndName<F>; via: V; to: EndName<To> }
+	: T extends { readonly tb: infer Tb }
+		? { type: "table"; table: Tb }
+		: never;
 
 // Helper to get all table names
 type ExtractTableNames<Schemas extends readonly (EdgeSchema | TableSchema)[]> =

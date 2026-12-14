@@ -1,5 +1,7 @@
-import { escapeIdent, RecordId, Table } from "surrealdb";
+import { escapeIdent, RecordId, type RecordIdRange, Table } from "surrealdb";
 import { OrmError } from "../error.ts";
+import type { SingleTable } from "../schema/arguments.ts";
+import { type HasDescriptor, storedRow } from "../schema/descriptor-key.ts";
 import { ModelType } from "../schema/model-type.ts";
 import type { Orm } from "../schema/orm.ts";
 import type { DefaultFetchOf, TableSchema } from "../schema/table.ts";
@@ -32,6 +34,7 @@ import {
 	__type,
 	isFieldPath,
 	isWorkable,
+	type ObjectWorkable,
 	sanitizeWorkable,
 	type Workable,
 	type WorkableContext,
@@ -306,6 +309,38 @@ function splitSchema(
 		: new ObjectType(resolved);
 }
 
+// Only an unprojected, unfetched single-table read has the generated
+// descriptor's complete row, including optional keys and open properties.
+// Replacing the row with a projection, FETCH or SPLIT drops this type mark.
+type StoredEntry<O extends Orm, T extends keyof O["tables"] & string> = [
+	T,
+] extends [SingleTable<T>]
+	? O["tables"][T] extends HasDescriptor
+		? O["tables"][T]["schema"] & {
+				readonly "~surqlize/fullRow": O["tables"][T]["type"];
+			}
+		: O["tables"][T]["schema"]
+	: O["tables"][T]["schema"];
+type SelectEntry<O extends Orm, T extends keyof O["tables"] & string> = [
+	DefaultFetchOf<O["tables"][T]>,
+] extends [never]
+	? StoredEntry<O, T>
+	: DefaultEntry<O, T>;
+type SelectResult<E extends AbstractType, Only extends boolean> = [E] extends [
+	{ readonly "~surqlize/fullRow": infer Row },
+]
+	? Only extends true
+		? Row
+		: Row[]
+	: QueryResult<E, Only>["infer"];
+
+type SelectSchema<E extends AbstractType, Only extends boolean> = QueryResult<
+	E,
+	Only
+> & {
+	parse(value: unknown): SelectResult<E, Only>;
+};
+
 /**
  * A fluent SELECT query builder. Supports WHERE, ORDER BY, GROUP BY, SPLIT,
  * FETCH, LIMIT, START, TIMEOUT, and return projections via `.return()`.
@@ -314,34 +349,35 @@ export class SelectQuery<
 	O extends Orm,
 	C extends WorkableContext<O>,
 	T extends keyof O["tables"] & string,
-	E extends AbstractType = DefaultEntry<O, T>,
+	E extends AbstractType = SelectEntry<O, T>,
 	Only extends boolean = false,
 	/**
 	 * The stored row `.where()` filters: the table's schema, links as ids. A
 	 * model's queries give it, where `O` is not known yet.
 	 */
-	Source extends AbstractType = O["tables"][T]["schema"],
-> extends Query<C, QueryResult<E, Only>> {
+	Source extends AbstractType = StoredEntry<O, T>,
+> extends Query<C, QueryResult<E, Only>, SelectResult<E, Only>> {
 	readonly [__ctx]: C;
 	private _only = false;
-	private _start?: number;
-	private _limit?: number;
-	private _filter?: Workable<C>;
-	private _whereInput?: unknown;
-	private _entry?: Workable<C, E>;
+	private declare _start?: number;
+	private declare _limit?: number;
+	private declare _filter?: Workable<C>;
+	private declare _whereInput?: unknown;
+	private declare _entry?: Workable<C, E>;
 	/** The fields of an object `.return()` projection, when it is one. */
-	private _entryFields?: [string, Workable<C>][];
-	private _orderBy?: OrderSpec<C>[];
-	private _groupBy?: string[] | "ALL";
-	private _split?: string[];
-	private _fetch?: string[];
-	private _fetchResolvedType?: AbstractType;
-	private _timeout?: string;
+	private declare _entryFields?: [string, Workable<C>][];
+	private declare _orderBy?: OrderSpec<C>[];
+	private declare _groupBy?: string[] | "ALL";
+	private declare _split?: string[];
+	private declare _fetch?: string[];
+	private declare _fetchResolvedType?: AbstractType;
+	private declare _timeout?: string;
 	private tb: T | readonly T[];
 	private subject:
 		| T
 		| readonly T[]
 		| RecordId<T>
+		| RecordIdRange<T>
 		| Workable<C, RecordType<T> | GraphType<T>>;
 
 	constructor(
@@ -350,6 +386,7 @@ export class SelectQuery<
 			| T
 			| readonly T[]
 			| RecordId<T>
+			| RecordIdRange<T>
 			| Workable<C, RecordType<T> | GraphType<T>>,
 	) {
 		super();
@@ -370,8 +407,8 @@ export class SelectQuery<
 			this.tb = (subject[__type] as RecordType<T> | GraphType<T>).tb;
 		} else {
 			// `Array.isArray` cannot narrow `readonly T[]` out of the union, so the
-			// remaining case (a RecordId) needs an explicit cast.
-			this.tb = String((subject as RecordId<T>).table) as T;
+			// remaining cases (an id or a range) share the same table.
+			this.tb = (subject as RecordId<T> | RecordIdRange<T>).table.name;
 		}
 
 		// The relations the table fetches by default (`table.withFetch()`).
@@ -390,6 +427,14 @@ export class SelectQuery<
 		// callback still sees the fetch-resolved schema because it reads `entry`
 		// *before* assigning `_entry`.
 		if (this._entry) return this._entry[__type] as E;
+		if (
+			!this._fetchResolvedType &&
+			!this._split?.length &&
+			typeof this.tb === "string"
+		) {
+			const row = storedRow(this[__ctx].orm.tables[this.tb]);
+			if (row) return row as E;
+		}
 		// Without a projection, each row is the table's (or fetched) schema, with
 		// every SPLIT array field holding a single element.
 		const base =
@@ -397,8 +442,8 @@ export class SelectQuery<
 		return splitSchema(base, this._split ?? []) as E;
 	}
 
-	get [__type](): QueryResult<E, Only> {
-		return (this._only ? this.entry : t.array(this.entry)) as QueryResult<
+	get [__type](): SelectSchema<E, Only> {
+		return (this._only ? this.entry : t.array(this.entry)) as SelectSchema<
 			E,
 			Only
 		>;
@@ -706,28 +751,22 @@ export class SelectQuery<
 	/**
 	 * Fetch these relations: the result holds the records they reach in place of
 	 * their ids, and its type says so. The paths add to those fetched already,
-	 * the table's own ({@link TableSchema.withFetch}) included.
+	 * the table's own ({@link TableSchema.withFetch}) included. Call before
+	 * `.return()` so its callback sees the resolved links.
 	 */
 	fetch<P extends FetchPaths<O, T>>(
 		...fields: P[]
 	): SelectQuery<O, C, T, FetchedSchema<O, E, P>, Only, Source> {
-		// Build a resolved schema where fetched record references are replaced
-		// with the referenced table's ObjectType schema, recursing into nested
-		// paths so parse() validates the resolved objects instead of expecting
-		// RecordIds. SurrealDB expands every record along a fetched path, so
-		// `out.author` resolves both `out` and its nested `author`.
+		if (this._entry) {
+			throw new OrmError(
+				"fetch() must come before return(): the projection was typed before the fetch",
+			);
+		}
 		const paths = [...new Set([...(this._fetch ?? []), ...fields])];
-		const currentSchema = this._entry?.[__type];
-		const resolved =
-			currentSchema === undefined
-				? fetchedSubjectSchema(this[__ctx].orm, this.tb, paths)
-				: currentSchema instanceof ObjectType
-					? resolveFetchObject(currentSchema, paths, this[__ctx].orm)
-					: undefined;
-
+		const resolved = fetchedSubjectSchema(this[__ctx].orm, this.tb, paths);
 		return this.derive((next) => {
 			next._fetch = paths;
-			if (resolved) next._fetchResolvedType = resolved;
+			next._fetchResolvedType = resolved;
 		}) as unknown as SelectQuery<O, C, T, FetchedSchema<O, E, P>, Only, Source>;
 	}
 
@@ -761,7 +800,7 @@ export class SelectQuery<
 		if (Array.isArray(this.subject))
 			return this.subject.map((name) => ctx.var(new Table(name))).join(", ");
 		if (isWorkable(this.subject)) return this.subject[__display](ctx);
-		return ctx.var(this.subject as RecordId<T>);
+		return ctx.var(this.subject);
 	}
 
 	/**
@@ -931,6 +970,38 @@ export class SelectQuery<
 		return clauses;
 	}
 
+	/** FETCH runs on the projected object. Follow a selected link to its output
+	 * key, including repeated aliases and paths below a renamed parent.
+	 */
+	private fetchPaths(): string[] {
+		const paths = this._fetch?.map(escapeIdiomPath) ?? [];
+		if (!paths.length || !this._entryFields) return paths;
+		const id = this[__ctx].id;
+		const bare = displayContext({ contextId: id, bareRowsOf: id });
+		const selected = new Set<string>();
+		const visit = (
+			key: string,
+			field: Workable<C> & Partial<ObjectWorkable<C>>,
+		) => {
+			if (isFieldPath(field)) {
+				const source = field[__display](bare);
+				for (const path of paths) {
+					if (path === source || path.startsWith(`${source}.`))
+						selected.add(key + path.slice(source.length));
+				}
+				return;
+			}
+			const nested = field[__fields];
+			if (nested) {
+				for (const [alias, child] of Object.entries(nested))
+					visit(`${key}.${escapeIdent(alias)}`, child);
+			}
+		};
+		for (const [alias, field] of this._entryFields)
+			visit(escapeIdent(alias), field);
+		return [...selected];
+	}
+
 	[__display](inp: DisplayContext) {
 		const grouped = this._groupBy !== undefined;
 		const split = this._split !== undefined && this._split.length > 0;
@@ -964,8 +1035,8 @@ export class SelectQuery<
 		if (limit) query += /* surql */ ` LIMIT ${limit}`;
 		if (start) query += /* surql */ ` START ${start}`;
 
-		if (this._fetch && this._fetch.length > 0)
-			query += /* surql */ ` FETCH ${this._fetch.map(escapeIdiomPath).join(", ")}`;
+		const fetch = this.fetchPaths();
+		if (fetch.length > 0) query += /* surql */ ` FETCH ${fetch.join(", ")}`;
 
 		// SELECT's TIMEOUT rejects a bound string ("Invalid timeout value"), though
 		// UPDATE, CREATE and the others accept it. The cast makes the parameter a

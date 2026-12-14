@@ -108,6 +108,8 @@ const stored = <A>(call: () => Promise<A>): Effect.Effect<A, unknown> =>
 /** What {@link Outbox} needs from the store that owns it. */
 export type OutboxDeps = {
 	storage: OutboxStorage;
+	/** A generated merge can remove fields or patch a nested object that CREATE requires. */
+	canFold?(table: string): boolean;
 	/**
 	 * Send a write to the database: the stored record, if there is one. An
 	 * Effect, or a Promise that resolves to it.
@@ -125,9 +127,19 @@ export type OutboxDeps = {
 	retry: { minMs: number; maxMs: number };
 };
 
+/** The outbox codec stores decoded operations. The store checks restored inputs again on send. */
+const readWrite = (payload: string) => decode(payload) as OutboxOp;
+
+type PendingWrite = {
+	readonly op: OutboxOp;
+	/** Values shown to subscribers and overlays never alias the write being sent. */
+	readonly view: OutboxOp;
+	stored: boolean;
+};
+
 type Entry = {
 	seq: number;
-	op: OutboxOp;
+	write: PendingWrite;
 	inFlight: boolean;
 	/** The callers waiting for the write to settle. */
 	waiters: Deferred.Deferred<unknown, unknown>[];
@@ -139,7 +151,7 @@ type Entry = {
  * a connection problem keeps it queued to be sent again, a refusal removes it
  * and rejects it.
  *
- * Writes to the same record that have not been sent yet are merged into one,
+ * Where the table allows it, unsent updates to the same record are merged,
  * so editing a field a hundred times offline sends one write.
  */
 export class Outbox {
@@ -185,7 +197,7 @@ export class Outbox {
 
 	/** The pending writes to one table, in the order they were made. */
 	forTable(table: string): OutboxOp[] {
-		return this.#entries.filter((e) => e.op.table === table).map((e) => e.op);
+		return this.getSnapshot().filter((op) => op.table === table);
 	}
 
 	/**
@@ -198,36 +210,44 @@ export class Outbox {
 
 	/** {@link enqueue}, as an Effect. */
 	enqueueEffect(op: OutboxOp): Effect.Effect<unknown, unknown> {
-		// Once the earlier session's writes are loaded, a write is applied
-		// synchronously, so it shows before the call returns.
-		if (!this.#loaded) {
-			return Effect.andThen(Deferred.await(this.#loading), () =>
-				this.enqueueEffect(op),
-			);
-		}
-		const waiter = Deferred.makeUnsafe<unknown, unknown>();
-		const target = this.#mergeTarget(op);
-		const previous = target?.op;
-		const next: OutboxOp = target
-			? { ...target.op, data: { ...target.op.data, ...op.data } }
-			: { ...op };
-		// Encoded before anything is queued: a write the codec cannot store throws
-		// here, which rejects it with nothing shown and nothing left to be sent.
+		// Take ownership before waiting for an earlier session's writes. The codec
+		// preserves the same native values that a reload would reconstruct.
 		let payload: string;
 		try {
-			payload = encode(next);
+			payload = encode(op);
 		} catch (error) {
 			return Effect.fail(error);
 		}
+		return this.#loaded
+			? this.#append(payload)
+			: Effect.andThen(Deferred.await(this.#loading), () =>
+					this.#append(payload),
+				);
+	}
+
+	#append(payload: string): Effect.Effect<unknown, unknown> {
+		const waiter = Deferred.makeUnsafe<unknown, unknown>();
+		const op = readWrite(payload);
+		const target = this.#mergeTarget(op);
+		const previous = target?.write;
+		const next = previous
+			? { ...previous.op, data: { ...previous.op.data, ...op.data } }
+			: op;
+		if (previous) payload = encode(next);
+		const write = {
+			op: next,
+			view: readWrite(payload),
+			stored: false,
+		};
 		let entry: Entry;
 		if (target) {
-			target.op = next;
+			target.write = write;
 			target.waiters.push(waiter);
 			entry = target;
 		} else {
 			entry = {
 				seq: ++this.#counter,
-				op: next,
+				write,
 				inFlight: false,
 				waiters: [waiter],
 			};
@@ -239,18 +259,20 @@ export class Outbox {
 			stored(() => this.deps.storage.put(entry.seq, payload)).pipe(
 				Effect.match({
 					onSuccess: () => {
+						write.stored = true;
 						this.deps.onWrite?.();
 						Effect.runFork(this.flushEffect);
 					},
 					onFailure: (error) => {
 						if (previous) {
-							entry.op = previous;
+							entry.write = previous;
 							entry.waiters = entry.waiters.filter((w) => w !== waiter);
 						} else {
 							this.#entries = this.#entries.filter((e) => e !== entry);
 						}
 						this.#changed();
 						Deferred.doneUnsafe(waiter, Exit.fail(error));
+						Effect.runFork(this.flushEffect);
 					},
 				}),
 			),
@@ -264,11 +286,18 @@ export class Outbox {
 	 * records in between do not matter, as each record is written in order.
 	 */
 	#mergeTarget(op: OutboxOp): Entry | undefined {
-		if (op.kind !== "update") return undefined;
+		if (op.kind !== "update" || this.deps.canFold?.(op.table) === false)
+			return undefined;
 		for (let i = this.#entries.length - 1; i >= 0; i--) {
 			const entry = this.#entries[i] as Entry;
-			if (entry.op.table !== op.table || !sameId(entry.op.id, op.id)) continue;
-			return entry.inFlight || entry.op.kind === "delete" ? undefined : entry;
+			if (
+				entry.write.op.table !== op.table ||
+				!sameId(entry.write.op.id, op.id)
+			)
+				continue;
+			return entry.inFlight || entry.write.op.kind === "delete"
+				? undefined
+				: entry;
 		}
 		return undefined;
 	}
@@ -282,7 +311,11 @@ export class Outbox {
 						this.#counter = sorted.at(-1)?.seq ?? 0;
 						this.#entries = sorted.map(({ seq, payload }) => ({
 							seq,
-							op: decode(payload) as OutboxOp,
+							write: {
+								op: readWrite(payload),
+								view: readWrite(payload),
+								stored: true,
+							},
 							inFlight: false,
 							waiters: [],
 						}));
@@ -305,7 +338,7 @@ export class Outbox {
 	}
 
 	#changed(): void {
-		setNow(this.#state, Object.freeze(this.#entries.map((e) => e.op)));
+		setNow(this.#state, Object.freeze(this.#entries.map((e) => e.write.view)));
 		for (const listener of [...this.#listeners]) listener();
 	}
 
@@ -326,7 +359,9 @@ export class Outbox {
 			clearTimeout(this.#timer);
 			this.#timer = undefined;
 			const sending: Effect.Effect<void> = Effect.suspend(() =>
-				!this.#disposed && this.#entries.length > 0 && this.deps.isOnline()
+				!this.#disposed &&
+				this.#entries[0]?.write.stored &&
+				this.deps.isOnline()
 					? Effect.flatMap(this.#sendFirst(), (more) =>
 							more ? sending : Effect.void,
 						)
@@ -347,7 +382,7 @@ export class Outbox {
 			const entry = this.#entries[0] as Entry;
 			entry.inFlight = true;
 			const send = Effect.suspend(() => {
-				const sent = this.deps.send(entry.op);
+				const sent = this.deps.send(entry.write.op);
 				return Effect.isEffect(sent)
 					? (sent as Effect.Effect<unknown, unknown>)
 					: Effect.tryPromise({ try: () => sent, catch: (error) => error });
@@ -356,7 +391,7 @@ export class Outbox {
 				Effect.flatMap((row) =>
 					Effect.try({
 						try: () => {
-							this.deps.acknowledge(entry.op, row);
+							this.deps.acknowledge(entry.write.op, row);
 							return row;
 						},
 						catch: (error) => error,

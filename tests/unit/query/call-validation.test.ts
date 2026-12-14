@@ -1,12 +1,9 @@
-import { describe, expect, test } from "bun:test";
-import {
-	api,
-	fn,
-	orm,
-	type SurrealConnection,
-	t,
-	ValidationError,
-} from "../../../src";
+import { afterEach, describe, expect, test } from "bun:test";
+import { Effect, Layer } from "effect";
+import { Surreal } from "surrealdb";
+import { SurrealClient } from "surrealdb/promise";
+import * as TestTransport from "surrealdb/testing";
+import { api, fn, orm, t, ValidationError } from "../../../src";
 
 const add = fn("add", [t.number(), t.option(t.number())], t.number());
 const echo = api("/echo", {
@@ -17,21 +14,37 @@ const echo = api("/echo", {
 	get: { response: t.object({ text: t.string() }) },
 });
 
-/** A connection that records what reaches the SDK instead of sending it. */
-function connection() {
+const close: Array<() => PromiseLike<void>> = [];
+afterEach(async () => {
+	for (const stop of close.splice(0)) await stop();
+});
+
+/** A real session backed by the SDK's scripted transport. */
+async function connection() {
 	const sent: unknown[] = [];
-	const surreal = {
-		run: async (name: string, args: unknown[]) => {
-			sent.push({ name, args });
-			return 3;
-		},
-		api: () => ({
-			invoke: async (path: string, req: object) => {
-				sent.push({ path, req });
-				return { ok: true, status: 200, headers: {}, body: { text: "hi" } };
-			},
-		}),
-	} as unknown as SurrealConnection;
+	const surreal = await SurrealClient.connect(
+		Layer.provideMerge(
+			Surreal.layer(),
+			TestTransport.layer({
+				script: {
+					run: ({ params }) => {
+						sent.push({ name: params[0], args: params[2] });
+						return Effect.succeed(3);
+					},
+					query: (call) => {
+						sent.push(call);
+						return Effect.succeed([
+							{
+								status: "OK",
+								result: { status: 200, headers: {}, body: { text: "hi" } },
+							},
+						]);
+					},
+				},
+			}),
+		),
+	);
+	close.push(() => surreal.close());
 	return { surreal, sent };
 }
 
@@ -47,13 +60,13 @@ async function thrown(p: Promise<unknown>): Promise<ValidationError> {
 
 describe("db.run() argument validation", () => {
 	test("is off by default", async () => {
-		const { surreal, sent } = connection();
+		const { surreal, sent } = await connection();
 		await orm(surreal).run(add, ["x"] as never);
 		expect(sent).toHaveLength(1);
 	});
 
 	test("reports every bad argument and sends nothing", async () => {
-		const { surreal, sent } = connection();
+		const { surreal, sent } = await connection();
 		const db = orm(surreal).validated();
 		const error = await thrown(db.run(add, ["x", "y"] as never));
 		expect(error.issues.map((i) => i.path)).toEqual(["[0]", "[1]"]);
@@ -62,7 +75,7 @@ describe("db.run() argument validation", () => {
 	});
 
 	test("rejects missing required and surplus arguments", async () => {
-		const { surreal } = connection();
+		const { surreal } = await connection();
 		const db = orm(surreal).validated();
 		const missing = await thrown(db.run(add, [] as never));
 		expect(missing.issues.map((i) => i.path)).toEqual(["[0]"]);
@@ -71,25 +84,31 @@ describe("db.run() argument validation", () => {
 	});
 
 	test("accepts valid arguments, leaving an option out", async () => {
-		const { surreal, sent } = connection();
+		const { surreal, sent } = await connection();
 		const db = orm(surreal).validated();
 		expect(await db.run(add, [1])).toBe(3);
 		expect(sent).toEqual([{ name: "fn::add", args: [1] }]);
 	});
 
-	test("also validates inside a transaction", async () => {
-		const { surreal } = connection();
-		(surreal as unknown as Record<string, unknown>).withTransaction = (
-			body: (tx: unknown) => Promise<unknown>,
-		) => body(surreal);
+	test("refuses a transaction before argument validation or dispatch", async () => {
+		const { surreal, sent } = await connection();
 		const db = orm(surreal).validated();
-		await thrown(db.transaction((tx) => tx.run(add, ["x"] as never)));
+		await expect(
+			db.transaction(async (tx) => {
+				// @ts-expect-error Native function calls require a session.
+				await tx.run(add, [1]);
+			}),
+		).rejects.toMatchObject({
+			_tag: "SurrealUsageError",
+			reason: "function-in-transaction",
+		});
+		expect(sent).toHaveLength(0);
 	});
 });
 
 describe("db.api() request validation", () => {
 	test("is off by default", async () => {
-		const { surreal, sent } = connection();
+		const { surreal, sent } = await connection();
 		await orm(surreal)
 			.api(echo)
 			.post("/echo", { text: 1 } as never);
@@ -97,7 +116,7 @@ describe("db.api() request validation", () => {
 	});
 
 	test("reports every bad field and sends nothing", async () => {
-		const { surreal, sent } = connection();
+		const { surreal, sent } = await connection();
 		const client = orm(surreal).validated().api(echo);
 		const error = await thrown(client.post("/echo", {} as never));
 		expect(error.issues.map((i) => i.path)).toEqual(["text", "n"]);
@@ -106,7 +125,7 @@ describe("db.api() request validation", () => {
 	});
 
 	test("accepts a valid body and skips methods without a request type", async () => {
-		const { surreal, sent } = connection();
+		const { surreal, sent } = await connection();
 		const client = orm(surreal).validated().api(echo);
 		await client.post("/echo", { text: "a", n: 1 });
 		await client.get("/echo");

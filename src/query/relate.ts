@@ -1,12 +1,25 @@
 import { type RecordId, Table } from "surrealdb";
+import { OrmError } from "../error";
+import {
+	checkWrite,
+	inputFor,
+	type OperationInput,
+	type WritableKeys,
+} from "../schema/arguments";
+import {
+	hasDescriptor,
+	snapshotId,
+	validateEndpoint,
+} from "../schema/descriptor-key";
+import { EdgeSchema } from "../schema/edge";
 import type { Orm } from "../schema/orm.ts";
 import {
 	type AbstractType,
-	type ArrayType,
+	ArrayType,
 	type NeverType,
-	type ObjectType,
+	ObjectType,
 	type OptionType,
-	type RecordType,
+	RecordType,
 	t,
 } from "../types";
 import { type Actionable, actionable } from "../utils/actionable.ts";
@@ -67,10 +80,43 @@ import type {
 export type RelateEndpoint<C extends WorkableContext = WorkableContext> =
 	| RecordId
 	| RecordId[]
-	| Workable<C, RecordType>
-	| Workable<C, ArrayType<RecordType>>
+	| Workable<C, RecordType<string | undefined>>
+	| Workable<C, ArrayType<RecordType<string | undefined>>>
 	| Workable<C, ObjectType<{ id: RecordType<string> }>>
 	| Workable<C, ArrayType<ObjectType<{ id: RecordType<string> }>>>;
+
+function targetNames(type: AbstractType): readonly string[] {
+	const row = type instanceof ArrayType ? type.schema : type;
+	const record = row instanceof ObjectType ? row.schema.id : row;
+	if (!(record instanceof RecordType) || !record.tb) return [];
+	return typeof record.tb === "string" ? [record.tb] : record.tb;
+}
+
+/** Check literal IDs with the edge codec and query expressions by their output tables. */
+function checkedEnd<C extends WorkableContext>(
+	edge: EdgeSchema,
+	side: "in" | "out",
+	end: RelateEndpoint<C>,
+): RelateEndpoint<C> {
+	if (!hasDescriptor(edge)) return end;
+	if (isWorkable(end)) {
+		const allowed = side === "in" ? edge.from : edge.to;
+		const tables = typeof allowed === "string" ? [allowed] : allowed;
+		const actual = targetNames(end[__type]);
+		if (
+			!actual.length ||
+			(tables.length && actual.some((tb) => !tables.includes(tb)))
+		) {
+			throw new OrmError(`Invalid ${side} query for relation "${edge.tb}"`);
+		}
+		return end;
+	}
+	const check = (id: RecordId) => {
+		validateEndpoint(edge, side, id);
+		return snapshotId(id);
+	};
+	return Array.isArray(end) ? end.map(check) : check(end);
+}
 
 /**
  * What a RELATE returns, as set by `.return()`:
@@ -140,6 +186,11 @@ export class RelateQuery<
 		readonly to: RelateEndpoint<C>,
 	) {
 		super();
+		const schema = orm.tables[edge];
+		if (!(schema instanceof EdgeSchema))
+			throw new OrmError(`"${edge}" is not an edge table`);
+		this.from = checkedEnd(schema, "in", from);
+		this.to = checkedEnd(schema, "out", to);
 		this[__ctx] = {
 			orm,
 			id: Symbol(),
@@ -180,7 +231,7 @@ export class RelateQuery<
 
 	/** Set fields on the edge. Fields that are not set are absent from the result. */
 	set<const D extends E extends ObjectType ? Partial<SetData<E>> : never>(
-		data: D & OrphanDottedKeys<D>,
+		data: D & OrphanDottedKeys<D> & WritableKeys<O["tables"][Edge], "create">,
 	): RelateQuery<O, C, Edge, E, Only, Written<W, "set", D>, Mode, FE> {
 		assertDottedRootsSupplied(data as Record<string, unknown>);
 		return this.derive((next) => {
@@ -198,22 +249,38 @@ export class RelateQuery<
 	}
 
 	content(
-		data: E extends ObjectType
-			? Omit<CreateInput<E, "accept">, "in" | "out">
-			: E["accept"],
+		data: OperationInput<
+			O["tables"][Edge],
+			"create",
+			E extends ObjectType
+				? Omit<CreateInput<E, "accept">, "in" | "out">
+				: E["accept"]
+		>,
 	): RelateQuery<O, C, Edge, E, Only, FullWrite, Mode, FE> {
 		return this.derive((next) => {
-			applyContent(next, data);
+			applyContent(
+				next,
+				inputFor(this[__ctx].orm.tables, this.edge, "create", data),
+			);
 			// A full record is checked strictly: every field is there.
 			next._lenient = false;
 		}) as unknown as RelateQuery<O, C, Edge, E, Only, FullWrite, Mode, FE>;
 	}
 
-	merge<const D extends Partial<WriteData<E, "accept">>>(
-		data: D,
+	merge<
+		const D extends OperationInput<
+			O["tables"][Edge],
+			"merge",
+			Partial<WriteData<E, "accept">>
+		>,
+	>(
+		data: D & WritableKeys<O["tables"][Edge]>,
 	): RelateQuery<O, C, Edge, E, Only, Written<W, "set", D>, Mode, FE> {
 		return this.derive((next) => {
-			applyMerge(next, data);
+			applyMerge(
+				next,
+				inputFor(this[__ctx].orm.tables, this.edge, "merge", data),
+			);
 		}) as unknown as RelateQuery<
 			O,
 			C,
@@ -253,8 +320,14 @@ export class RelateQuery<
 	}
 
 	/** Replace the edge's data. REPLACE does not apply defaults, so only the given fields are known. */
-	replace<const D extends Partial<WriteData<E, "accept">>>(
-		data: D,
+	replace<
+		const D extends OperationInput<
+			O["tables"][Edge],
+			"content",
+			Partial<WriteData<E, "accept">>
+		>,
+	>(
+		data: D & WritableKeys<O["tables"][Edge]>,
 	): RelateQuery<
 		O,
 		C,
@@ -266,7 +339,10 @@ export class RelateQuery<
 		FE
 	> {
 		return this.derive((next) => {
-			applyReplace(next, data);
+			applyReplace(
+				next,
+				inputFor(this[__ctx].orm.tables, this.edge, "content", data),
+			);
 		}) as unknown as RelateQuery<
 			O,
 			C,
@@ -341,6 +417,7 @@ export class RelateQuery<
 	}
 
 	[__display](inp: DisplayContext) {
+		checkWrite(this[__ctx].orm.tables, this.edge, this, "create");
 		const ctx = displayContext({
 			...inp,
 			contextId: this[__ctx].id,

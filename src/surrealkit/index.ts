@@ -18,9 +18,11 @@
 import { Layer, Schema, type SchemaAST } from "effect";
 import type {
 	EdgeDescriptor,
+	FieldPermissions,
 	StoreDescriptor,
 	TableDescriptor,
 } from "effect-surrealkit";
+import { NoneAsAbsent } from "effect-surrealkit";
 import { layerSurreal, type SurrealClient } from "effect-surrealkit/client";
 import type {
 	DateTime,
@@ -30,9 +32,15 @@ import type {
 	Surreal,
 	Uuid,
 } from "surrealdb";
+import { isVersionSupported } from "surrealdb";
 import { OrmError } from "../error";
-import { type EdgeSchema, edge } from "../schema/edge";
-import { type Computed, type TableSchema, table } from "../schema/table";
+import {
+	type DescriptorCodecs,
+	type DescriptorKey,
+	descriptorKey,
+} from "../schema/descriptor-key";
+import { EdgeSchema, edge } from "../schema/edge";
+import { type Computed, TableSchema, table } from "../schema/table";
 import {
 	type AbstractType,
 	type AnyType,
@@ -55,6 +63,8 @@ import {
 	type UuidType,
 } from "../types";
 
+// Declaration emit needs public names for inferred fromTable() results.
+export { EdgeSchema, TableSchema };
 export { SurrealClient } from "effect-surrealkit/client";
 
 // ---------------------------------------------------------------------------
@@ -177,8 +187,17 @@ type ReadOnly<D extends TableDescriptor, K> = K extends keyof Presences<D>
 			: false
 	: false;
 
-type Field<D extends TableDescriptor, K extends keyof Row<D>> =
-	FieldOf<Row<D>[K]> extends infer X extends AbstractType
+type Visibility = DescriptorCodecs["visibility"];
+type ReadSchema<D extends TableDescriptor, V extends Visibility> = NonNullable<
+	D[V]
+>;
+type Row<D extends TableDescriptor, V extends Visibility> = ReadSchema<
+	D,
+	V
+>["Type"];
+
+type Field<D extends TableDescriptor, Value, K> =
+	FieldOf<Value> extends infer X extends AbstractType
 		? ReadOnly<D, K> extends true
 			? Computed<X>
 			: DefaultedOnCreate<D, K> extends true
@@ -186,19 +205,65 @@ type Field<D extends TableDescriptor, K extends keyof Row<D>> =
 				: X
 		: never;
 
-/** The row a table's `select` schema decodes. */
-type Row<D extends TableDescriptor> = D["select"]["Type"];
+/** A schemaless row has a string index, but the descriptor still lists its declared fields. */
+type FieldName<
+	D extends TableDescriptor,
+	V extends Visibility,
+> = (string extends keyof Row<D, V> ? keyof D["presence"] : string) &
+	keyof Row<D, V> &
+	string;
 
-/** The surqlize fields of a generated table, `id` included. */
-export type FieldsOf<D extends TableDescriptor> = {
-	-readonly [K in keyof Row<D> & string]-?: Field<D, K>;
+export type FieldsOf<
+	D extends TableDescriptor,
+	V extends Visibility = "select",
+> = {
+	readonly [K in FieldName<D, V>]-?: Field<D, Row<D, V>[K], K> &
+		(K extends "id" ? KeyField<D, V> : unknown);
 };
+
+// The id declaration carries its storage codec. Only the consumer tests import
+// the full statement module to check these inputs against Kit's public types.
+type EncodedKey<D extends TableDescriptor> = D["id"] extends {
+	readonly "~type.parameters": readonly [infer Key extends Schema.Top];
+}
+	? Key["Encoded"]
+	: never;
+
+type NamedParts<Names extends readonly string[], Values> = {
+	readonly [I in Extract<keyof Names, `${number}`> as Names[I] &
+		string]: I extends keyof Values
+		? Values[I]
+		: Values extends readonly (infer Elem)[]
+			? Elem
+			: never;
+};
+
+type NamedKey<D extends TableDescriptor> = D extends {
+	readonly idParts: infer N extends readonly string[];
+}
+	? NamedParts<N, Extract<EncodedKey<D>, readonly unknown[]>>
+	: never;
+
+/** Positional or named input accepted by the generated table's key codec. */
+export type KeyInput<D extends TableDescriptor> = EncodedKey<D> | NamedKey<D>;
+
+type KeyField<D extends TableDescriptor, V extends Visibility> = DescriptorKey<
+	EncodedKey<D>,
+	NamedKey<D>,
+	D extends { readonly idParts: infer N extends readonly string[] }
+		? N
+		: readonly [],
+	D & { readonly read: ReadSchema<D, V>; readonly visibility: V }
+>;
 
 type EdgeTables<S extends readonly Schema.Top[]> =
 	S[number]["Type"] extends RecordId<infer Tb> ? Tb : string;
 
 /** The surqlize table of a generated table descriptor. */
-export type TableOf<D extends TableDescriptor> = D extends {
+export type TableOf<
+	D extends TableDescriptor,
+	V extends Visibility = "select",
+> = D extends {
 	readonly type: "relation";
 	readonly edge: infer E extends EdgeDescriptor;
 }
@@ -206,13 +271,16 @@ export type TableOf<D extends TableDescriptor> = D extends {
 			EdgeTables<E["in"]>,
 			D["name"],
 			EdgeTables<E["out"]>,
-			Omit<FieldsOf<D>, "id" | "in" | "out">
+			FieldsOf<D, V>
 		>
-	: TableSchema<D["name"], FieldsOf<D>, unknown>;
+	: TableSchema<D["name"], FieldsOf<D, V>, unknown>;
 
 /** The surqlize tables of a generated store, by name: a schema map for `orm()`. */
-export type TablesOf<S extends StoreDescriptor> = {
-	-readonly [K in keyof S["tables"]]: TableOf<S["tables"][K]>;
+export type TablesOf<
+	S extends StoreDescriptor,
+	V extends Visibility = "select",
+> = {
+	-readonly [K in keyof S["tables"]]: TableOf<S["tables"][K], V>;
 };
 
 // ---------------------------------------------------------------------------
@@ -326,11 +394,11 @@ export function fieldOf(ast: SchemaAST.AST): AbstractType {
 					? optional(type)
 					: type;
 			}
-			return t.object(fields);
+			return holding(t.object(fields), ast);
 		}
 		case "Arrays":
 			return ast.elements.length === 0 && ast.rest.length === 1
-				? t.array(fieldOf(ast.rest[0] as SchemaAST.AST))
+				? holding(t.array(fieldOf(ast.rest[0] as SchemaAST.AST)), ast)
 				: holding(t.any(), ast);
 		case "Union":
 			return unionOf(ast);
@@ -369,7 +437,7 @@ function unionOf(ast: SchemaAST.Union): AbstractType {
 			defined.length === 1
 				? fieldOf(defined[0] as SchemaAST.AST)
 				: unionOf({ ...ast, types: defined } as SchemaAST.Union);
-		return optional(inner);
+		return holding(optional(inner), ast);
 	}
 	const nonNull = ast.types.filter((member) => member._tag !== "Null");
 	if (nonNull.length < ast.types.length && nonNull.length > 0) {
@@ -394,9 +462,53 @@ function unionOf(ast: SchemaAST.Union): AbstractType {
 	return holding(t.any(), ast);
 }
 
+type ReadOptions<V extends Visibility> = {
+	readonly visibility: V;
+	/** The connected server's version, as returned by the SDK. */
+	readonly serverVersion: string;
+};
+
+function conditionalChildren(field: FieldPermissions): boolean {
+	return Object.values(field.fields ?? {}).some(
+		(child) => child.select !== true || conditionalChildren(child),
+	);
+}
+
+/** A visible schema describes optional fields. It cannot enforce a server permission.
+ * 3.1.6 is the first supported, tested line for conditional reads inside an object.
+ */
+function checkVisibleRead(
+	descriptor: TableDescriptor,
+	visibility: Visibility,
+	version?: string,
+): void {
+	if (visibility !== "visible" && descriptor.visible !== descriptor.select)
+		return;
+	if (
+		!Object.values(descriptor.fieldPermissions ?? {}).some(conditionalChildren)
+	)
+		return;
+	if (
+		!version ||
+		!/^(?:surrealdb-)?\d+\.\d+\.\d+(?:\+[a-z0-9.-]+)?$/i.test(version) ||
+		!isVersionSupported(version, "3.1.6")
+	)
+		throw new OrmError(
+			"Nested field permissions require a verified server version from 3.1.6. Pass serverVersion from the connected client or select only public fields.",
+		);
+}
+
 /** The fields of a table descriptor's row, by name, `in` and `out` included. */
-function fieldsOf(descriptor: TableDescriptor): Record<string, AbstractType> {
-	const ast = descriptor.select.ast;
+function fieldsOf(
+	descriptor: TableDescriptor,
+	visibility: Visibility,
+): Record<string, AbstractType> {
+	const read = descriptor[visibility];
+	if (!read)
+		throw new OrmError(
+			`No ${visibility} schema for table "${descriptor.name}"`,
+		);
+	const ast = read.ast;
 	if (ast._tag !== "Objects")
 		throw new OrmError(
 			`The select schema of table "${descriptor.name}" is not a struct`,
@@ -408,6 +520,16 @@ function fieldsOf(descriptor: TableDescriptor): Record<string, AbstractType> {
 			? optional(type)
 			: type;
 	}
+	if (!fields.id)
+		throw new OrmError(`Missing record id on table "${descriptor.name}"`);
+	Object.assign(fields.id, {
+		[descriptorKey]: {
+			names: descriptor.idParts ?? [],
+			codecs: { ...descriptor, read, visibility },
+			accepts: Schema.is(descriptor.id),
+			row: holding(t.object(fields), NoneAsAbsent(read).ast),
+		},
+	});
 	return fields;
 }
 
@@ -415,6 +537,12 @@ function edgeTables(
 	schemas: readonly Schema.Top[],
 	relation: string,
 ): string[] {
+	if (
+		schemas.some(
+			(schema) => representationOf(schema.ast)?.id === `${PREFIX}RecordIdAny`,
+		)
+	)
+		return [];
 	const tables = recordTables(schemas.map((schema) => schema.ast));
 	if (tables === undefined || tables.length === 0)
 		throw new OrmError(
@@ -437,18 +565,27 @@ function edgeTables(
  */
 export function fromTable<const D extends TableDescriptor>(
 	descriptor: D,
-): TableOf<D> {
-	const fields = fieldsOf(descriptor);
+): TableOf<D>;
+export function fromTable<
+	const D extends TableDescriptor,
+	const V extends Visibility,
+>(descriptor: D, options: ReadOptions<V>): TableOf<D, V>;
+export function fromTable(
+	descriptor: TableDescriptor,
+	options?: ReadOptions<Visibility>,
+) {
+	const visibility = options?.visibility ?? "select";
+	checkVisibleRead(descriptor, visibility, options?.serverVersion);
+	const fields = fieldsOf(descriptor, visibility);
 	if (descriptor.type === "relation" && descriptor.edge !== undefined) {
-		const { id: _id, in: _in, out: _out, ...rest } = fields;
 		return edge(
 			edgeTables(descriptor.edge.in, descriptor.name),
 			descriptor.name,
 			edgeTables(descriptor.edge.out, descriptor.name),
-			rest,
-		) as unknown as TableOf<D>;
+			fields,
+		);
 	}
-	return table(descriptor.name, fields) as unknown as TableOf<D>;
+	return table(descriptor.name, fields);
 }
 
 /**
@@ -462,11 +599,21 @@ export function fromTable<const D extends TableDescriptor>(
  */
 export function fromStore<const S extends StoreDescriptor>(
 	store: S,
-): TablesOf<S> {
-	const tables: Record<string, unknown> = {};
-	for (const [name, descriptor] of Object.entries(store.tables))
-		tables[name] = fromTable(descriptor);
-	return tables as TablesOf<S>;
+): TablesOf<S>;
+export function fromStore<
+	const S extends StoreDescriptor,
+	const V extends Visibility,
+>(store: S, options: ReadOptions<V>): TablesOf<S, V>;
+export function fromStore(
+	store: StoreDescriptor,
+	options?: ReadOptions<Visibility>,
+) {
+	return Object.fromEntries(
+		Object.entries(store.tables).map(([name, descriptor]) => [
+			name,
+			options ? fromTable(descriptor, options) : fromTable(descriptor),
+		]),
+	);
 }
 
 // ---------------------------------------------------------------------------

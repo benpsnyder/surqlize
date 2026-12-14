@@ -20,6 +20,7 @@ import {
 	type CallFailure,
 	type Surreal,
 	Surreal as SurrealService,
+	SurrealUsageError,
 	type TransactionBody,
 	type TransactionHandle,
 	type TransactionOptions,
@@ -85,7 +86,8 @@ const promisePort = (
 			}),
 			(session) => fromPromise(() => session.transaction([query], call)),
 		),
-	run: (name, args) => fromPromise(() => handle.run(name, args, call)),
+	run: (name, args) =>
+		fromPromise(() => sessionOf(handle, "run()").run(name, args, call)),
 	api: (path, request) =>
 		fromPromise(() => handle.api().invoke(path, { ...call, ...request })),
 	execute: <A>(statement: AnyStatement<A>, args: readonly unknown[]) =>
@@ -171,6 +173,13 @@ const withoutCall = <O extends object>(options: O | undefined) => {
 	return rest;
 };
 
+// A captured transaction must remain closed, including through its derived views.
+const ended = new WeakSet<SurrealTransactionHandle>();
+export const functionRefusal = (handle: SurrealTransactionHandle) =>
+	new SurrealUsageError({
+		reason: ended.has(handle) ? "transaction-ended" : "function-in-transaction",
+	});
+
 /** How each handle of a transaction run by the core runs an operation in it. */
 const transactionRunners = new WeakMap<
 	object,
@@ -198,12 +207,6 @@ const transactionHandle = (
 	const handle: SurrealTransactionHandle = {
 		query: (input, options) =>
 			runIn(context, loose.query(input, withoutCall(options)), options),
-		run: (name, args, options) =>
-			runIn(
-				context,
-				loose.run(name, args ?? [], withoutCall(options)),
-				options,
-			),
 		execute: (statement, args, options) =>
 			runIn(context, loose.execute(statement, ...args), options),
 		api: (options) => ({
@@ -222,7 +225,7 @@ const transactionHandle = (
 				try: () => sessionOf(handle, "batch()") as never,
 				catch: (e) => e as CallFailure,
 			}),
-		run: (name, args) => loose.run(name, args ?? []),
+		run: () => Effect.fail(functionRefusal(handle)),
 		api: (path, request) => loose.api().invoke(path, request),
 		execute: (statement, args) => loose.execute(statement, ...args),
 	};
@@ -271,7 +274,7 @@ export function runTransaction<Tx, R>(
 	callback: ((tx: Tx) => PromiseLike<R>) | undefined,
 ): Promise<Tx | R> {
 	const call = callOptions(request);
-	const runBody = <A>(
+	const submit = <A>(
 		body: (handle: SurrealTransactionHandle) => PromiseLike<A>,
 	): Promise<A> => {
 		if (!runsEffects(session)) {
@@ -300,6 +303,37 @@ export function runTransaction<Tx, R>(
 			),
 		).then(undefined, (error: unknown) => {
 			throw unwrapped(error);
+		});
+	};
+
+	const runBody = <A>(
+		body: (handle: SurrealTransactionHandle) => PromiseLike<A>,
+	): Promise<A> => {
+		let current: SurrealTransactionHandle | undefined;
+		return submit((tx) => {
+			// Do not expose a legacy SDK's native function method to JavaScript.
+			// The core's handle is local, while an external handle may be frozen.
+			const handle = transactionRunners.has(tx)
+				? tx
+				: {
+						get query() {
+							return tx.query.bind(tx);
+						},
+						get execute() {
+							return tx.execute.bind(tx);
+						},
+						get api() {
+							return tx.api.bind(tx);
+						},
+					};
+			current = handle;
+			return body(
+				Object.assign(handle, {
+					run: () => Promise.reject(functionRefusal(handle)),
+				}),
+			);
+		}).finally(() => {
+			if (current) ended.add(current);
 		});
 	};
 

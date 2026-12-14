@@ -1,19 +1,46 @@
-import { Deferred, Effect, Exit, Fiber, Stream } from "effect";
+import {
+	Deferred,
+	Effect,
+	Schema as EffectSchema,
+	Exit,
+	Fiber,
+	SchemaParser,
+	Stream,
+} from "effect";
 import {
 	isTransactionConflict,
 	RecordId,
-	type RecordIdValue,
+	SurrealEncodeError,
 	toSurqlString,
 } from "surrealdb";
-import { OrmError } from "../error";
+import { OrmError, TypeParseError } from "../error";
 import type { LiveMessage } from "../query/live";
-import type { CreateInput } from "../query/modification-methods";
+import {
+	applyContent,
+	applyMerge,
+	type CreateInput,
+} from "../query/modification-methods";
 import { isServerFailure } from "../query/request";
 import type { SelectQuery } from "../query/select";
+import {
+	checkWrite,
+	inputFor,
+	type OperationInput,
+	type WritableKeys,
+} from "../schema/arguments";
+import {
+	descriptorOf,
+	type HasDescriptor,
+	type IdOf,
+	type KeyNamesOf,
+	type KeyOf,
+	recordFor,
+} from "../schema/descriptor-key";
 import { bindModelContexts, hydrateModelRow } from "../schema/model";
 import { ModelType } from "../schema/model-type";
 import type { Orm } from "../schema/orm";
 import type { WorkableContext } from "../utils";
+import { storeCreate } from "./create";
 import { matchesWhere } from "./match";
 import {
 	memoryStorage,
@@ -23,6 +50,7 @@ import {
 } from "./outbox";
 import {
 	applyOverlayWithMaterializer,
+	mergeFields,
 	type OverlayMaterializer,
 } from "./overlay";
 import {
@@ -73,7 +101,7 @@ export type StoreOptions = {
 /** What a write call returns: the record it is about, and when the database has settled it. */
 export type Write<Tb extends string, Row> = {
 	/** The id of the record, known straight away, including for a create that was given none. */
-	id: RecordId<Tb>;
+	id: Row extends { id: infer I extends RecordId<Tb> } ? I : RecordId<Tb>;
 	/**
 	 * Resolves with the stored record once the database accepts the write, or
 	 * `undefined` for a delete. Rejects if the database refuses it, in which case
@@ -281,6 +309,7 @@ export class Store<O extends Orm> {
 		this.#gateOpen = options.gate === undefined;
 		this.#outbox = new Outbox({
 			storage: options.storage ?? memoryStorage(),
+			canFold: (table) => !descriptorOf(this.db.tables?.[table]),
 			send: (op) => this.#send(op),
 			acknowledge: (op, row) => this.#acknowledge(op, row),
 			// A write that lost a race with another one was not applied, and sending it
@@ -288,7 +317,10 @@ export class Store<O extends Orm> {
 			// reports the conflict in a structured way (3.1.0 or later) is recognised.
 			isPermanent: (error) =>
 				!isTransactionConflict(error) &&
-				(isServerFailure(error) || error instanceof OrmError),
+				(isServerFailure(error) ||
+					error instanceof OrmError ||
+					error instanceof TypeParseError ||
+					error instanceof SurrealEncodeError),
 			isOnline: () =>
 				(this.#connection === undefined || this.#online) && this.#gateOpen,
 			onWrite: () => {
@@ -383,45 +415,69 @@ export class Store<O extends Orm> {
 		return Effect.andThen(this.#open(), run);
 	}
 
+	#writeTable(tb: string): { readonly tb: string } | undefined {
+		if (this.db.tables && !Object.hasOwn(this.db.tables, tb))
+			throw new OrmError("Unregistered store table");
+		return this.db.tables?.[tb];
+	}
+
+	/** A reloaded entry is untrusted. A missing id must never select the whole table. */
+	#writeQuery(op: OutboxOp): { execute(): Promise<readonly unknown[]> } {
+		const db: Orm = this.db;
+		const schema = this.#writeTable(op.table);
+		const id = recordFor(schema ?? { tb: op.table }, op.id);
+		if (op.kind === "delete") return db.delete(id);
+		const data = op.data;
+		checkFields(schema, op.kind, data);
+		if (op.kind === "update") return db.update(id).merge(data);
+		if (op.kind !== "create") throw new OrmError("Invalid stored write kind");
+		// Keep UPSERT for replay after a lost answer. The fresh builder takes the
+		// generated CREATE input once, without passing it through UPDATE's CONTENT codec.
+		const query = db.upsert(id);
+		const descriptor = descriptorOf(schema);
+		if (!descriptor) return query.content(data);
+		const encoded = inputFor(this.db.tables, op.table, "create", data);
+		checkFields(schema, "create", encoded);
+		// CONTENT removes an omitted default on an existing record. Preserve it
+		// on replay while still letting the database supply it on first insert.
+		const omittedDefault = Object.entries(descriptor.presence).some(
+			([key, field]) =>
+				field.create === "optional" &&
+				field.content === "required" &&
+				!Object.hasOwn(encoded, key),
+		);
+		if (omittedDefault) applyMerge(query, encoded);
+		else applyContent(query, encoded);
+		query[storeCreate] = true;
+		return query;
+	}
+
 	#send(op: OutboxOp): Effect.Effect<unknown, unknown> {
-		const db = this.db as unknown as Record<
-			string,
-			(
-				tb: string,
-				id: unknown,
-			) => {
-				content(data: unknown): { execute(): Promise<unknown[]> };
-				merge(data: unknown): { execute(): Promise<unknown[]> };
-				execute(): Promise<unknown[]>;
-			}
-		>;
-		const executed = (
-			query: { execute(): Promise<unknown[]> } | undefined,
-		): Effect.Effect<unknown[], unknown> =>
-			Effect.tryPromise({
-				try: () => query?.execute() ?? Promise.resolve([]),
-				catch: (error) => error,
-			});
-		return Effect.suspend(() => {
-			if (op.kind === "delete") {
-				return Effect.as(executed(db.delete?.(op.table, op.id)), undefined);
-			}
-			// A create is an upsert of the whole record, so sending it again after a
-			// lost answer leaves the same record rather than failing as a duplicate.
-			const query =
-				op.kind === "create"
-					? db.upsert?.(op.table, op.id)?.content(op.data ?? {})
-					: db.update?.(op.table, op.id)?.merge(op.data ?? {});
-			return Effect.flatMap(executed(query), ([row]) =>
-				row === undefined
-					? Effect.fail(
-							new OrmError(
-								`${op.table}:${String(op.id)} does not exist, so it cannot be updated`,
-							),
-						)
-					: Effect.succeed(row),
-			);
+		const built = Effect.try({
+			try: () => this.#writeQuery(op),
+			catch: (error) =>
+				error instanceof OrmError
+					? error
+					: new OrmError("Invalid stored write", { cause: error }),
 		});
+		return Effect.flatMap(built, (query) =>
+			Effect.tryPromise({
+				try: () => query.execute(),
+				catch: (error) => error,
+			}),
+		).pipe(
+			Effect.flatMap(([row]) =>
+				op.kind === "delete"
+					? Effect.void
+					: row === undefined
+						? Effect.fail(
+								new OrmError(
+									`${op.table}:${String(op.id)} does not exist, so it cannot be updated`,
+								),
+							)
+						: Effect.succeed(row),
+			),
+		);
 	}
 
 	/** Record the result of an accepted write in every running query of its table. */
@@ -443,10 +499,11 @@ export class Store<O extends Orm> {
 	 * await committed;
 	 * ```
 	 *
-	 * Updates merge top-level fields, and the last write to a field wins.
+	 * Generated writes run separately, in order. Handwritten tables fold pending
+	 * updates by top-level field, with the last write to each field winning.
 	 */
 	table<Tb extends keyof O["tables"] & string>(tb: Tb): TableWriter<O, Tb> {
-		return new TableWriter(tb, this.#outbox);
+		return new TableWriter(tb, this.#outbox, this.#writeTable(tb));
 	}
 
 	/**
@@ -455,8 +512,8 @@ export class Store<O extends Orm> {
 	query<Tb extends keyof O["tables"] & string>(
 		tb: Tb,
 		build?: undefined,
-		options?: QueryOptions<O["tables"][Tb]["schema"]["infer"]>,
-	): QueryStore<O["tables"][Tb]["schema"]["infer"]>;
+		options?: QueryOptions<RowOf<O, Tb>>,
+	): QueryStore<RowOf<O, Tb>>;
 
 	/**
 	 * The result of a query built from `SELECT FROM <table>`: filtered, ordered,
@@ -509,8 +566,7 @@ export class Store<O extends Orm> {
 								),
 							);
 							return hydrate({
-								...record,
-								...data,
+								...mergeFields(record, data),
 								id: (row as { id: unknown }).id,
 							});
 						},
@@ -646,62 +702,124 @@ type Schema<
 	O extends Orm,
 	Tb extends keyof O["tables"] & string,
 > = O["tables"][Tb]["schema"];
-type RowOf<O extends Orm, Tb extends keyof O["tables"] & string> = Schema<
-	O,
-	Tb
->["infer"];
+type RowOf<
+	O extends Orm,
+	Tb extends keyof O["tables"] & string,
+> = O["tables"][Tb] extends HasDescriptor
+	? O["tables"][Tb]["type"]
+	: Schema<O, Tb>["infer"];
 
-const idValue = (id: RecordIdValue | RecordId): unknown =>
-	id instanceof RecordId ? id.id : id;
+type WriterId<S> = KeyOf<S> | IdOf<S>;
 
 const newId = (): string => globalThis.crypto.randomUUID().replaceAll("-", "");
+
+function checkFields(
+	schema: { readonly tb: string } | undefined,
+	kind: "create" | "update",
+	data: unknown,
+): asserts data is Record<string, unknown> {
+	if (!data || typeof data !== "object" || Array.isArray(data))
+		throw new OrmError("Invalid store write data");
+	if (
+		Object.hasOwn(data, "id") ||
+		Object.keys(data).some((key) => key.startsWith("id."))
+	)
+		throw new OrmError("A store write takes its id separately");
+	if (schema)
+		checkWrite(
+			{ [schema.tb]: schema },
+			schema.tb,
+			{ _content: data },
+			kind === "create" ? "create" : "merge",
+		);
+}
+
+/** Validate decoded inputs before they become visible. Persist them in their original form. */
+function checkInput(
+	schema: unknown,
+	kind: "create" | "update",
+	data: unknown,
+): void {
+	const descriptor = descriptorOf(schema);
+	if (!descriptor) return;
+	const operation = kind === "create" ? "create" : "merge";
+	const codec = descriptor[operation];
+	if (
+		!codec ||
+		Exit.isFailure(
+			SchemaParser.decodeUnknownExit(EffectSchema.toType(codec), {
+				onExcessProperty: "error",
+			})(data),
+		)
+	)
+		throw new OrmError(`Invalid generated ${operation} input`);
+}
 
 /** Writes to one table, made through {@link Store.table}. */
 export class TableWriter<O extends Orm, Tb extends keyof O["tables"] & string> {
 	constructor(
 		private readonly tb: Tb,
 		private readonly outbox: Outbox,
+		private readonly schema?: { readonly tb: string },
 	) {}
 
-	#write(kind: OutboxOp["kind"], id: unknown, data?: Record<string, unknown>) {
+	#write(
+		kind: OutboxOp["kind"],
+		input: unknown,
+		data?: Record<string, unknown>,
+	) {
+		const id = recordFor(this.schema ?? { tb: this.tb }, input);
+		if (kind !== "delete") {
+			checkFields(this.schema, kind, data);
+			checkInput(this.schema, kind, data);
+		}
 		const committed = this.outbox.enqueue({
 			table: this.tb,
-			id,
+			id: id.id,
 			kind,
 			data,
 		}) as Promise<RowOf<O, Tb> | undefined>;
-		return { id: new RecordId(this.tb, id as never), committed } as Write<
-			Tb,
-			RowOf<O, Tb>
-		>;
+		return { id, committed } as Write<Tb, RowOf<O, Tb>>;
 	}
 
 	/**
-	 * Create a record. Without an `id`, one is generated here, so the record can
-	 * be used straight away, before the database has seen it.
+	 * For a table that accepts string keys the store can generate an id before
+	 * the database sees it. Other key types require an explicit id.
 	 */
 	create(
-		data: CreateInput<Schema<O, Tb>, "accept">,
-		options: { id?: RecordIdValue } = {},
+		data: OperationInput<
+			O["tables"][Tb],
+			"create",
+			CreateInput<Schema<O, Tb>, "accept">
+		> &
+			WritableKeys<O["tables"][Tb], "create">,
+		...args: string extends KeyOf<O["tables"][Tb]>
+			? [options?: { id?: KeyOf<O["tables"][Tb]> }]
+			: [options: { id: KeyOf<O["tables"][Tb]> }]
 	): Write<Tb, RowOf<O, Tb>> {
 		return this.#write(
 			"create",
-			options.id ?? newId(),
+			args[0]?.id === undefined ? newId() : args[0].id,
 			data as Record<string, unknown>,
 		);
 	}
 
 	/** Change fields of a record. Other fields are left as they are. */
 	update(
-		id: RecordIdValue | RecordId<Tb>,
-		data: Partial<RowOf<O, Tb>>,
+		id: WriterId<O["tables"][Tb]>,
+		data: OperationInput<
+			O["tables"][Tb],
+			"merge",
+			Partial<Omit<RowOf<O, Tb>, KeyNamesOf<O["tables"][Tb]> | "id">>
+		> &
+			WritableKeys<O["tables"][Tb]>,
 	): Write<Tb, RowOf<O, Tb>> {
-		return this.#write("update", idValue(id), data as Record<string, unknown>);
+		return this.#write("update", id, data as Record<string, unknown>);
 	}
 
 	/** Delete a record. Deleting one that does not exist is not an error. */
-	delete(id: RecordIdValue | RecordId<Tb>): Write<Tb, RowOf<O, Tb>> {
-		return this.#write("delete", idValue(id));
+	delete(id: WriterId<O["tables"][Tb]>): Write<Tb, RowOf<O, Tb>> {
+		return this.#write("delete", id);
 	}
 }
 
