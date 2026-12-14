@@ -1,4 +1,5 @@
 /** After build, compare fresh Linux compiler processes. No warm-up or discarded runs. */
+import assert from "node:assert/strict";
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -96,8 +97,10 @@ type Pair = { order: string; A: Sample; B: Sample };
 
 function median(values: number[]) {
 	const sorted = values.toSorted((a, b) => a - b);
-	const mid = sorted.length / 2;
-	return (sorted[mid - 1]! + sorted[mid]!) / 2;
+	const left = sorted[Math.floor((sorted.length - 1) / 2)];
+	const right = sorted[Math.floor(sorted.length / 2)];
+	assert(left !== undefined && right !== undefined, "No measurements");
+	return (left + right) / 2;
 }
 
 function report(pairs: Pair[]) {
