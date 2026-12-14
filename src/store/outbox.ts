@@ -102,6 +102,10 @@ function mayRetry(error: unknown): boolean {
 const sameRecord = (op: OutboxOp, other: OutboxOp) =>
 	op.table === other.table && sameId(op.id, other.id);
 
+// Two stores sharing a memory adapter need the same refresh and ordering
+// checks as two tabs. A private queue can still fold unsent edits cheaply.
+const owners = new WeakMap<OutboxStorage, { shared: boolean }>();
+
 /** Writes are persisted before dispatch. Uncertain outcomes block the same
  * record until reconciliation, even after a restart. */
 export class Outbox {
@@ -112,6 +116,7 @@ export class Outbox {
 	);
 	readonly #listeners = new Set<() => void>();
 	readonly #scope: OutboxScope;
+	readonly #owners: { shared: boolean };
 	#running: Promise<void> | undefined;
 	#again = false;
 	#generation = 0;
@@ -130,6 +135,11 @@ export class Outbox {
 				"A stable outboxScope key and current owner are required",
 			);
 		this.#scope = { ...deps.outboxScope };
+		const existing = owners.get(deps.storage);
+		this.#owners = existing ?? { shared: deps.storage.withClaim !== undefined };
+		if (existing && deps.storage.append && deps.storage.compareAndSwap)
+			existing.shared = true;
+		owners.set(deps.storage, this.#owners);
 		this.ready = this.#load();
 	}
 
@@ -293,7 +303,7 @@ export class Outbox {
 		// snapshot. Keep multi-writer edits separate so none can jump the queue.
 		if (
 			op.kind !== "update" ||
-			this.deps.storage.withClaim ||
+			this.#owners.shared ||
 			this.deps.canFold?.(op.table) === false
 		)
 			return;
@@ -414,7 +424,7 @@ export class Outbox {
 		if (!this.#online()) return;
 		clearTimeout(this.#timer);
 		this.#timer = undefined;
-		if (this.deps.storage.withClaim && !(await this.#refresh())) return;
+		if (this.#owners.shared && !(await this.#refresh())) return;
 		const held: OutboxOp[] = [];
 		for (const entry of [...this.#entries]) {
 			if (!this.#online() || entry.saving !== undefined) break;

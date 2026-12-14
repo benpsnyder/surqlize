@@ -230,3 +230,26 @@ test("sent timeout is held, discard settles the caller and a stale decision is r
 	).rejects.toThrow("Stale");
 	expect(requests).toHaveLength(1);
 });
+
+test("two memory owners cannot dispatch a dependent write ahead of a held send", async () => {
+	const storage = memoryStorage();
+	const gate = Promise.withResolvers<unknown>();
+	const first = queue(() => gate.promise, storage);
+	const other = queue(async () => row("first", 2), storage);
+	await Promise.all([first.outbox.ready, other.outbox.ready]);
+	const a = first.outbox.enqueue(op());
+	await eventually(() => first.requests.length === 1);
+	const b = other.outbox.enqueue(op("first", 2));
+	// Let its append and immediate flush finish before releasing the first send.
+	await new Promise<void>((resolve) => setImmediate(resolve));
+	await other.outbox.flush();
+	expect(other.requests).toEqual([]);
+	gate.resolve(row());
+	await a;
+	await other.outbox.flush();
+	await b;
+	expect(other.requests).toEqual([op("first", 2)]);
+	expect(await storage.load()).toEqual([]);
+	first.outbox.dispose();
+	other.outbox.dispose();
+});
