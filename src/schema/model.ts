@@ -367,6 +367,22 @@ export function createModelTransactionLifecycle(
 	return { parent, state: "active", contexts: new Set() };
 }
 
+/** A model can also be decoded by a prepared query after the handle ended. */
+export function registerTransactionModel(
+	lifecycle: ModelTransactionLifecycle,
+	context: ModelRuntimeContext,
+): void {
+	if (lifecycle.state === "active") {
+		context.lifecycle = lifecycle;
+		lifecycle.contexts.add(context);
+	} else if (lifecycle.state === "committed") {
+		context.orm = lifecycle.parent;
+	} else {
+		context.orm = undefined;
+		context.invalid = true;
+	}
+}
+
 /** The transaction committed: its records now query through its parent ORM. */
 export function commitModelTransactionLifecycle(
 	lifecycle: ModelTransactionLifecycle,

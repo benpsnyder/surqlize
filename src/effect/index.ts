@@ -23,7 +23,7 @@
  *
  * @module
  */
-import { Effect, Layer, type Scope, Stream } from "effect";
+import { Effect, Exit, Layer, type Scope, Stream } from "effect";
 import {
 	BoundQuery,
 	type CallFailure,
@@ -55,6 +55,15 @@ import {
 import { type LiveQuery, registerLive } from "../query/live";
 import type { AnyConnection } from "../query/request";
 import {
+	commitModelTransactionLifecycle,
+	createModelTransactionLifecycle,
+	invalidateModelTransactionLifecycle,
+	type ModelRuntimeContext,
+	type ModelTransactionLifecycle,
+	registerModelContext,
+	registerTransactionModel,
+} from "../schema/model";
+import {
 	type AnyTable,
 	type MappedTables,
 	type ModelRegistry,
@@ -70,6 +79,7 @@ import {
 	type StoreOptions,
 	type StoreSnapshot,
 } from "../store";
+import { __ctx } from "../utils/workable";
 
 export type { AnyQuery, OrmFailure, PlainOrmError, TransactionRegion };
 
@@ -126,6 +136,21 @@ const detached: AnyConnection = (() => {
 		runEffect: refuse("runEffect"),
 	};
 })();
+
+// The same immutable query may run on several concurrent transactions. Bind
+// the decoded models through a private view of the owning attempt's builders.
+const transactionViews = new WeakMap<
+	object,
+	ModelTransactionLifecycle["parent"]
+>();
+
+function queryOn<Q extends AnyQuery>(query: Q, handle: object): Q {
+	const view = transactionViews.get(handle);
+	if (!view) return query;
+	const scoped = query.clone();
+	scoped[__ctx] = { ...query[__ctx], orm: view };
+	return scoped;
+}
 
 /**
  * The ORM of `surqlize/effect`. Its builders are the Promise API's
@@ -216,7 +241,7 @@ export class EffectOrm<T extends AnyTable[] = AnyTable[]> {
 		return on === undefined
 			? onSurreal((port) => executeQuery(query, port, request))
 			: executeQuery(
-					query,
+					queryOn(query, on),
 					{
 						query: (text, bindings) => on.query(new BoundQuery(text, bindings)),
 					},
@@ -260,7 +285,32 @@ export class EffectOrm<T extends AnyTable[] = AnyTable[]> {
 		| Capability.Transactions
 		| Surreal
 	> {
-		return executeTransaction(body, options);
+		return Effect.suspend(() => {
+			let current: ModelTransactionLifecycle | undefined;
+			return executeTransaction<A, E, R>((tx) => {
+				// A conflict retry gets a fresh handle. Only the last attempt can commit.
+				if (current) invalidateModelTransactionLifecycle(current);
+				const models = createModelTransactionLifecycle(this.builders);
+				current = models;
+				const view = this.builders.validated(this.builders.validation);
+				transactionViews.set(
+					tx,
+					Object.assign(view, {
+						[registerModelContext]: (context: ModelRuntimeContext) =>
+							registerTransactionModel(models, context),
+					}),
+				);
+				return body(tx);
+			}, options).pipe(
+				Effect.onExit((exit) =>
+					Effect.sync(() => {
+						if (!current) return;
+						if (Exit.isSuccess(exit)) commitModelTransactionLifecycle(current);
+						else invalidateModelTransactionLifecycle(current);
+					}),
+				),
+			);
+		});
 	}
 
 	/**
