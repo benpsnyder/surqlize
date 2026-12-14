@@ -121,7 +121,7 @@ type PlainWork<A> = Ok<A> | Err<Tagged> | Effect.Effect<A, Tagged, never>;
 
 /**
  * The queries an {@link Orm} sends, on a connection or inside a transaction:
- * `query`, `run`, `execute` and `api`, without a decoder. Every client and
+ * `query`, `execute` and `api`, without a decoder. Every client and
  * session fits it, whatever its layer provided, and so does a transaction's
  * handle.
  *
@@ -132,13 +132,6 @@ type PlainWork<A> = Ok<A> | Err<Tagged> | Effect.Effect<A, Tagged, never>;
  * statement is: the ORM does not know what services its connection has.
  */
 export interface SurrealTransactionHandle extends QueryConnection {
-	readonly run: <
-		const O extends RunOptions & CallOptions = RunOptions & CallOptions,
-	>(
-		name: string,
-		args?: readonly unknown[],
-		options?: WithoutDecoder & Exactly<O, RunOptions>,
-	) => PromiseLike<unknown>;
 	readonly execute: <Args extends readonly unknown[], A, F extends Classifier>(
 		statement: Statement<Args, PlainWork<Bindings>, PlainWork<A>, F>,
 		args: NoInfer<Args>,
@@ -166,8 +159,8 @@ export interface OrmApi {
 /**
  * A connection as an {@link Orm} keeps it: the queries of
  * {@link SurrealTransactionHandle}, and what only a session does, written out
- * as they are: live queries (`live`, `liveOf`), batches (`transaction`) and
- * interactive transactions (`withTransaction`).
+ * as they are: native functions (`run`), live queries (`live`, `liveOf`),
+ * batches (`transaction`) and interactive transactions (`withTransaction`).
  *
  * A client over WebSocket fits it, as do one on the embedded engine, one whose
  * layer provided more than the capabilities, and a session of any of them. A
@@ -176,6 +169,13 @@ export interface OrmApi {
  * `S`.
  */
 export interface AnyConnection extends SurrealTransactionHandle {
+	readonly run: <
+		const O extends RunOptions & CallOptions = RunOptions & CallOptions,
+	>(
+		name: string,
+		args?: readonly unknown[],
+		options?: WithoutDecoder & Exactly<O, RunOptions>,
+	) => PromiseLike<unknown>;
 	readonly live: <
 		const O extends LiveOptions & CallOptions = LiveOptions & CallOptions,
 	>(
@@ -203,7 +203,7 @@ export type SurrealHandle = AnyConnection | SurrealTransactionHandle;
 
 /**
  * The connection behind `handle`, for what only a session can do: batches,
- * transactions and live queries. A transaction's handle cannot do them.
+ * transactions, native functions and live queries. A transaction's handle cannot do them.
  */
 export function sessionOf(handle: SurrealHandle, what: string): AnyConnection {
 	if ("withTransaction" in handle) return handle;

@@ -312,9 +312,9 @@ describe("ORM-bound model API", () => {
 			.model("user")
 			.select()
 			.parseResult([rawUser]);
-		expect(committedRecord!.$orm as unknown).toBe(alias);
+		expect(Object.is(committedRecord!.$orm, alias)).toBe(true);
 		await tx.commit();
-		expect(committedRecord!.$orm).toBe(db);
+		expect(Object.is(committedRecord!.$orm, db)).toBe(true);
 		expect(await committedRecord!.select()).toBeDefined();
 
 		const rollback = await db.transaction();
@@ -357,10 +357,10 @@ describe("ORM-bound model API", () => {
 		const committed = createDb();
 		const kept = await committed.db.transaction(async (tx) => {
 			const [record] = await tx.model("user").select();
-			expect(record!.$orm as unknown).toBe(tx);
+			expect(Object.is(record!.$orm, tx)).toBe(true);
 			return record!;
 		});
-		expect(kept.$orm).toBe(committed.db);
+		expect(Object.is(kept.$orm, committed.db)).toBe(true);
 
 		const failed = createDb();
 		const callbackError = new Error("callback failed");

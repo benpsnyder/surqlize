@@ -23,7 +23,7 @@ import {
 } from "../query/core";
 import { CreateQuery } from "../query/create";
 import { DeleteQuery } from "../query/delete";
-import { runFacade, runTransaction } from "../query/facade";
+import { functionRefusal, runFacade, runTransaction } from "../query/facade";
 import { InsertQuery } from "../query/insert";
 import { LiveQuery } from "../query/live";
 import { type RelateEndpoint, RelateQuery } from "../query/relate";
@@ -268,7 +268,7 @@ export type TransactionWithModels<
 	): BoundModelConstructor<
 		AttachedModelOf<MappedTables<T>[Tb]> & AnyModelConstructor,
 		MappedTables<T>[Tb],
-		Orm<T, C>
+		Transaction<T>
 	>;
 	withSignal(signal: AbortSignal | undefined): TransactionWithModels<T, C>;
 	validated(enabled?: boolean): TransactionWithModels<T, C>;
@@ -737,9 +737,14 @@ export class Orm<
 	 * ```
 	 */
 	run<P extends AbstractType[], R extends AbstractType>(
+		this: [C] extends [AnyConnection] ? this : never,
 		fn: FunctionCallable<P, R>,
 		args?: InferParams<P>,
 	): Promise<R["infer"]> {
+		// An untyped call must fail before validation, decoding or dispatch.
+		if (!("withTransaction" in this.surreal)) {
+			return Promise.reject(functionRefusal(this.surreal));
+		}
 		const schema = fn.schema;
 		const check = (): void => {
 			if (!this.validation) return;
@@ -750,14 +755,7 @@ export class Orm<
 			);
 		};
 		return runFacade(this.surreal, this.request, (port) =>
-			runFunction(
-				schema.name,
-				args as unknown[] | undefined,
-				schema.returns,
-				check,
-				port,
-				{},
-			),
+			runFunction(schema.name, args, schema.returns, check, port, {}),
 		);
 	}
 

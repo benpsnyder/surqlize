@@ -12,7 +12,7 @@ import {
 	SurrealClient,
 } from "surrealdb/promise";
 import * as TestTransport from "surrealdb/testing";
-import { type AnyConnection, orm, t, table } from "../../../src";
+import { type AnyConnection, fn, type Orm, orm, t, table } from "../../../src";
 import {
 	applied,
 	introspect,
@@ -153,8 +153,51 @@ async function migratorConnection(
 	await plan(notAConnection, [user]);
 }
 
+/** Receiver checks keep native invocation on an admitted session. */
+async function functionScope(
+	ws: WebSocketClient,
+	session: Session,
+	widened: Orm,
+) {
+	const greet = fn("greet", [t.string()], t.string());
+	const db = orm(ws, user);
+	const root: Promise<string> = db.run(greet, ["world"]);
+	const scoped: Promise<string> = orm(session, user)
+		.validated()
+		.withSignal(undefined)
+		.run(greet, ["session"]);
+	// @ts-expect-error The argument is a string.
+	await db.run(greet, [3]);
+	// @ts-expect-error The widened ORM could be backed by a transaction.
+	await widened.run(greet, ["no"]);
+	await db.transaction(async (tx) => {
+		// @ts-expect-error The transaction has no native function invocation.
+		await tx.run(greet, ["no"]);
+		// @ts-expect-error The underlying handle offers no native function call.
+		await tx.surreal.run("fn::greet", ["no"]);
+		// @ts-expect-error Chained views retain the transaction.
+		await tx.withSignal(undefined).validated().run(greet, ["no"]);
+		await tx.execute(tx.select("user").statement());
+	});
+	class User extends user.model() {}
+	await orm(ws, user.attach(User)).transaction(async (tx) => {
+		const [held] = await tx.model("user").select();
+		// @ts-expect-error A model in the transaction cannot invoke the parent session.
+		await held?.$orm.run(greet, ["no"]);
+	});
+	const manual = await db.transaction();
+	// @ts-expect-error Manual transactions are subject to the same restriction.
+	await manual.run(greet, ["no"]);
+	const underlying = manual.validated().withSignal(undefined).surreal;
+	// @ts-expect-error The chained manual handle still is not a session.
+	await underlying.run("fn::greet", ["no"]);
+	await manual.cancel();
+	return [root, scoped];
+}
+
 describe("connection types", () => {
 	test("each entry takes the connections its capabilities allow", () => {
+		expect(typeof functionScope).toBe("function");
 		expect(typeof orms).toBe("function");
 		expect(typeof surreals).toBe("function");
 		expect(typeof anyConnection).toBe("function");

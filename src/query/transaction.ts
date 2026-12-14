@@ -33,7 +33,10 @@ export type TransactionControl = {
  * update, upsert, delete, relate) but routes all queries through the
  * transaction. Call `commit()` to apply changes or `cancel()` to discard them.
  */
-export class Transaction<T extends AnyTable[] = AnyTable[]> extends Orm<T> {
+export class Transaction<T extends AnyTable[] = AnyTable[]> extends Orm<
+	T,
+	SurrealTransactionHandle
+> {
 	private readonly _handle: SurrealTransactionHandle;
 	private readonly _control: TransactionControl;
 
