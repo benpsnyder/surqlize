@@ -208,6 +208,18 @@ describe("ORDER BY beside a returned object", () => {
 		expect(sql).toContain("ORDER BY __order_0 ASC, __order_1 DESC");
 	});
 
+	test("a plain split with a field sort or unchanged fields takes one SELECT", () => {
+		const split = db.select("doc").split("tags");
+		expect(render(split.orderBy("title").limit(7).start(2)).sql).toBe(
+			"(SELECT * FROM $_v0 WHERE tags != [] SPLIT tags ORDER BY title LIMIT $_v2 START $_v1)",
+		);
+		expect(
+			render(split.return((d) => ({ tags: d.tags, title: d.title }))).sql,
+		).toBe(
+			"(SELECT tags AS tags, title AS title FROM $_v0 WHERE tags != [] SPLIT tags)",
+		);
+	});
+
 	test("a split row names its sort key bare", () => {
 		const { sql } = render(
 			db

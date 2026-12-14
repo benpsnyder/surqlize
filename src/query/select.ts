@@ -967,16 +967,28 @@ export class SelectQuery<
 	 * field, and a sort key omitted beside SPLIT is unavailable to ORDER BY.
 	 * Empty arrays can survive SPLIT as a row, but have no element to return.
 	 */
-	private displaySource(ctx: DisplayContext, thing: string): string {
+	private displaySource(
+		ctx: DisplayContext,
+		thing: string,
+		hoisted: readonly HoistedSort[],
+	): string {
 		const where = this._filter?.[__display](ctx);
 		if (this._split?.length) {
 			const paths = this._split.map(escapeIdiomPath);
 			const nonempty = paths.map((path) => `${path} != []`).join(" AND ");
 			const filter = where ? `(${where}) AND ${nonempty}` : nonempty;
 			const source = `${thing} WHERE ${filter} SPLIT ${paths.join(", ")}`;
-			return this._entry || this._orderBy?.length
-				? `(SELECT * FROM ${source})`
-				: source;
+			// A plain field sort and a projection keeping each field under its own
+			// name need no second SELECT or intermediate copy of the complete row.
+			const direct =
+				!this._entry ||
+				this._entryFields?.every(
+					([key, field]) =>
+						isFieldPath(field) && field[__display](ctx) === escapeIdent(key),
+				);
+			return direct && hoisted.length === 0
+				? source
+				: `(SELECT * FROM ${source})`;
 		}
 		let source = where ? `${thing} WHERE ${where}` : thing;
 		if (this._groupBy) {
@@ -1042,7 +1054,7 @@ export class SelectQuery<
 			hoisted,
 			thing,
 		);
-		const source = this.displaySource(ctx, thing);
+		const source = this.displaySource(ctx, thing, hoisted);
 		let query = /* surql */ `SELECT ${predicates} FROM ${this._only ? "ONLY " : ""}${source}`;
 		query += orderBy;
 
