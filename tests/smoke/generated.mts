@@ -1,5 +1,5 @@
 import type { Effect, Scope } from "effect";
-import type { Orm, QueryConnection, Store } from "surqlize";
+import { type Orm, type QueryConnection, type Store, t, table } from "surqlize";
 import {
 	makeStore,
 	orm,
@@ -14,7 +14,10 @@ import type { Equal, Expect } from "./type-check.mjs";
 
 const viewer = fromTable(ViewerTable);
 declare const connection: QueryConnection;
-const migration = plan(connection, [viewer]);
+// @ts-expect-error generated tables retain their Kit owner in the built declarations
+plan(connection, [viewer]);
+const local = table("local_viewer", { name: t.string() });
+const migration = plan(connection, [local]);
 export type Planned = Expect<Equal<typeof migration, Promise<MigrationPlan>>>;
 
 const db = orm(viewer);
