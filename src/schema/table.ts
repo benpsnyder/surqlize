@@ -32,6 +32,7 @@ import {
 	type TableDdl,
 	type TablePermissions,
 } from "./ddl/table-ddl";
+import type { DescriptorRow } from "./descriptor-key";
 import {
 	createModelClass,
 	hydrateModelRow,
@@ -172,7 +173,9 @@ type GetInferType<
 	Tb extends string,
 	Fd extends TableFields,
 	I = unknown,
-> = GetSchemaType<Tb, Fd, I>["infer"];
+> = unknown extends I
+	? DescriptorRow<Fd, GetSchemaType<Tb, Fd, I>["infer"]>
+	: GetSchemaType<Tb, Fd, I>["infer"];
 
 /**
  * Schema definition for a SurrealDB table. Automatically includes a typed `id`

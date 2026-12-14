@@ -1,3 +1,4 @@
+import { descriptorOf, hasDescriptor } from "../schema/descriptor-key";
 import type { Orm } from "../schema/orm.ts";
 import { type AbstractType, ObjectType, SurqlExpression } from "../types";
 import { isWorkable } from "../utils/workable.ts";
@@ -33,6 +34,11 @@ export function computedFieldsOf(orm: Orm, tb: string): string[] {
 /** Fields the database supplies, so that create input may leave them out. */
 export function implicitFieldsOf(orm: Orm, tb: string): string[] {
 	const schema = (orm.tables as Record<string, unknown>)[tb];
+	const descriptor = descriptorOf(schema);
+	if (descriptor)
+		return Object.keys(descriptor.presence).filter(
+			(key) => descriptor.presence[key]?.create !== "required",
+		);
 	return "from" in (schema as object) ? ["id", "in", "out"] : ["id"];
 }
 
@@ -78,6 +84,15 @@ export function validateWrite(
 	kind: WriteKind,
 ): void {
 	if (!(schema instanceof ObjectType)) return;
+	// A generated operation has already admitted and encoded its own input.
+	// Its full read schema may require defaults or server-derived key fields.
+	if (
+		hasDescriptor(orm.tables[tb]) &&
+		(state._content !== undefined ||
+			state._replace !== undefined ||
+			state._merge !== undefined)
+	)
+		return;
 	const computed = computedFieldsOf(orm, tb);
 	const implicit = implicitFieldsOf(orm, tb);
 	const fills = kind === "create";

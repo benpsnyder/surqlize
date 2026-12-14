@@ -1,4 +1,10 @@
 import { RecordId, type RecordIdValue, Table } from "surrealdb";
+import {
+	checkWrite,
+	inputFor,
+	type OperationInput,
+	type WritableKeys,
+} from "../schema/arguments";
 import type { Orm } from "../schema/orm.ts";
 import { type AbstractType, type ObjectType, t } from "../types";
 import { type Actionable, actionable } from "../utils/actionable.ts";
@@ -71,15 +77,15 @@ export class CreateQuery<
 {
 	readonly [__ctx]: C;
 	private _only = false;
-	_set?: Record<string, unknown>;
-	_content?: unknown;
-	_merge?: unknown;
-	_patch?: JsonPatchOp[];
-	_replace?: unknown;
-	_modificationMode?: ModificationMode;
-	private _return?: "none" | "before" | "after" | "diff" | Workable<C>;
-	private _timeout?: string;
-	private _id?: RecordIdValue;
+	declare _set?: Record<string, unknown>;
+	declare _content?: unknown;
+	declare _merge?: unknown;
+	declare _patch?: JsonPatchOp[];
+	declare _replace?: unknown;
+	declare _modificationMode?: ModificationMode;
+	private declare _return?: "none" | "before" | "after" | "diff" | Workable<C>;
+	private declare _timeout?: string;
+	private declare _id?: RecordIdValue;
 
 	constructor(
 		orm: O,
@@ -126,7 +132,7 @@ export class CreateQuery<
 	 * result only types the fields that are known to be there.
 	 */
 	set<const D extends E extends ObjectType ? Partial<SetData<E>> : never>(
-		data: D & OrphanDottedKeys<D>,
+		data: D & OrphanDottedKeys<D> & WritableKeys<O["tables"][T], "create">,
 	): CreateQuery<O, C, T, E, Only, Written<W, "set", D>, FE> {
 		assertDottedRootsSupplied(data as Record<string, unknown>);
 		return this.derive((next) => {
@@ -135,21 +141,37 @@ export class CreateQuery<
 	}
 
 	content(
-		data: E extends ObjectType ? CreateInput<E, "accept"> : E["accept"],
+		data: OperationInput<
+			O["tables"][T],
+			"create",
+			E extends ObjectType ? CreateInput<E, "accept"> : E["accept"]
+		>,
 	): CreateQuery<O, C, T, E, Only, FullWrite, FE> {
 		return this.derive((next) => {
-			applyContent(next, data);
+			applyContent(
+				next,
+				inputFor(this[__ctx].orm.tables, this.tb, "create", data),
+			);
 			// A full record is checked strictly: every field is there.
 			next._lenient = false;
 		}) as unknown as CreateQuery<O, C, T, E, Only, FullWrite, FE>;
 	}
 
 	/** Merge fields into the record. Fields that are not merged are absent from the result. */
-	merge<const D extends Partial<WriteData<E, "accept">>>(
-		data: D,
+	merge<
+		const D extends OperationInput<
+			O["tables"][T],
+			"merge",
+			Partial<WriteData<E, "accept">>
+		>,
+	>(
+		data: D & WritableKeys<O["tables"][T]>,
 	): CreateQuery<O, C, T, E, Only, Written<W, "set", D>, FE> {
 		return this.derive((next) => {
-			applyMerge(next, data);
+			applyMerge(
+				next,
+				inputFor(this[__ctx].orm.tables, this.tb, "merge", data),
+			);
 		}) as unknown as CreateQuery<O, C, T, E, Only, Written<W, "set", D>, FE>;
 	}
 
@@ -178,11 +200,20 @@ export class CreateQuery<
 	}
 
 	/** Replace the record. REPLACE does not apply defaults, so only the given fields are known. */
-	replace<const D extends Partial<WriteData<E, "accept">>>(
-		data: D,
+	replace<
+		const D extends OperationInput<
+			O["tables"][T],
+			"content",
+			Partial<WriteData<E, "accept">>
+		>,
+	>(
+		data: D & WritableKeys<O["tables"][T]>,
 	): CreateQuery<O, C, T, E, Only, Written<NoWrite, "replace", D>, FE> {
 		return this.derive((next) => {
-			applyReplace(next, data);
+			applyReplace(
+				next,
+				inputFor(this[__ctx].orm.tables, this.tb, "content", data),
+			);
 		}) as unknown as CreateQuery<
 			O,
 			C,
@@ -248,6 +279,7 @@ export class CreateQuery<
 	}
 
 	[__display](inp: DisplayContext) {
+		checkWrite(this[__ctx].orm.tables, this.tb, this, "create");
 		const ctx = displayContext({
 			...inp,
 			contextId: this[__ctx].id,

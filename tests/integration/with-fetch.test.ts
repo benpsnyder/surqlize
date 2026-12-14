@@ -112,6 +112,47 @@ describe("table.withFetch() on the Promise API", () => {
 		expect(authors).toEqual([{ author: ada }]);
 	});
 
+	test("FETCH follows each alias and never expands a different link under the old name", async () => {
+		const comments = db().select("comment");
+		const rows = await comments.return((row) => ({
+			writer: row.author,
+			nested: { by: row.author },
+			author: row.category,
+		}));
+		expect(rows).toEqual([
+			{
+				writer: ada,
+				nested: { by: ada },
+				author: new RecordId("category", "news"),
+			},
+		]);
+		expect((await comments)[0]?.author).toEqual(ada);
+	});
+
+	test("a dotted alias is a single output key in the projection and FETCH", async () => {
+		const rows = await db()
+			.select("comment")
+			.return((row) => ({
+				"odd.name": row.author,
+				card: { "same.name": row.author },
+			}));
+		expect(rows).toEqual([{ "odd.name": ada, card: { "same.name": ada } }]);
+	});
+
+	test("fetch must precede the callback that types the projected link", () => {
+		const stored = db().select("comment").withoutFetch();
+		const projection = stored.return((row) => ({ writer: row.author }));
+		expect(() => projection.fetch("author")).toThrow(
+			"fetch() must come before return()",
+		);
+		expect(
+			stored
+				.fetch("author")
+				.return((row) => ({ writer: row.author }))
+				.toString(),
+		).toContain("FETCH writer");
+	});
+
 	test("writes take a record id and return the relations fetched", async () => {
 		const author = new RecordId("user", "ada");
 		const [created] = await db()
@@ -179,6 +220,19 @@ describe("table.withFetch() on the Promise API", () => {
 		});
 		expect(edge?.out).toEqual(new RecordId("comment", "one"));
 		expect(edge?.at).toBe("today");
+		// Reading a property through an endpoint already yields its scalar
+		// value. The projection no longer includes an endpoint for FETCH.
+		const [details] = await db()
+			.select("wrote")
+			.fetch("out")
+			.return((row) => ({
+				writer: { name: row.in.name, id: row.in.id },
+				text: row.out.content,
+			}));
+		expect(details).toEqual({
+			writer: { name: "Ada", id: new RecordId("user", "ada") },
+			text: "Hello",
+		});
 		await db().delete("wrote");
 	});
 

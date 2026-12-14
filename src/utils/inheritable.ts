@@ -1,3 +1,4 @@
+import { escapeIdent } from "surrealdb";
 import { OrmError, TypeParseError } from "../error";
 import { type AbstractType, ArrayType, ObjectType } from "../types";
 import type { DisplayContext } from "./display";
@@ -10,6 +11,11 @@ import {
 	type Workable,
 	type WorkableContext,
 } from "./workable";
+
+// Object keys allow bare words (including reserved ones like "info").
+// Escape a literal alias as a single identifier, never as an idiom path.
+const objectKey = (key: string) =>
+	/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) ? key : escapeIdent(key);
 
 /** A single inheritable value: a workable field reference or a plain object. */
 export type InheritableElement<C extends WorkableContext> =
@@ -119,7 +125,7 @@ export function inheritableIntoWorkable<
 		[__fields]: converted,
 		[__display]: (ctx: DisplayContext) => {
 			const innerDisplays = Object.entries(converted).map(
-				([key, val]) => `${key}: ${val[__display](ctx)}`,
+				([key, val]) => `${objectKey(key)}: ${val[__display](ctx)}`,
 			);
 			return `{ ${innerDisplays.join(", ")} }`;
 		},

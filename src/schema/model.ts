@@ -35,6 +35,7 @@ import {
 } from "../types";
 import type { WorkableContext } from "../utils";
 import { type ModelClass, registerModelClass } from "../utils/model";
+import type { InsertData } from "./arguments";
 import type { ModelType } from "./model-type";
 import type { Orm } from "./orm";
 import type { DefaultFetchOf } from "./table";
@@ -220,7 +221,8 @@ export class ModelBase<
 		this: I & ModelBase<S, O>,
 	): ModelSelect<O, S, ModelClassFor<I>> {
 		const context = modelContextFor<O>(this);
-		return context.orm.select(modelId(this, context.tb)) as ModelSelect<
+		const db: Orm = context.orm;
+		return db.select(modelId(this, context.tb)) as ModelSelect<
 			O,
 			S,
 			ModelClassFor<I>
@@ -231,7 +233,8 @@ export class ModelBase<
 		this: I & ModelBase<S, O>,
 	): ModelUpdate<O, S, ModelClassFor<I>> {
 		const context = modelContextFor<O>(this);
-		return context.orm.update(modelId(this, context.tb)) as ModelUpdate<
+		const db: Orm = context.orm;
+		return db.update(modelId(this, context.tb)) as ModelUpdate<
 			O,
 			S,
 			ModelClassFor<I>
@@ -242,7 +245,8 @@ export class ModelBase<
 		this: I & ModelBase<S, O>,
 	): ModelDelete<O, S, ModelClassFor<I>> {
 		const context = modelContextFor<O>(this);
-		return context.orm.delete(modelId(this, context.tb)) as ModelDelete<
+		const db: Orm = context.orm;
+		return db.delete(modelId(this, context.tb)) as ModelDelete<
 			O,
 			S,
 			ModelClassFor<I>
@@ -268,7 +272,7 @@ export interface ModelStaticOperations<
 	create<C extends ModelClass>(this: C): ModelCreate<O, S, C>;
 	insert<C extends ModelClass>(
 		this: C,
-		data?: unknown | unknown[],
+		data?: InsertData<S>,
 	): ModelInsert<O, S, C>;
 	update<C extends ModelClass>(this: C): ModelUpdate<O, S, C>;
 	upsert<C extends ModelClass>(this: C): ModelUpsert<O, S, C>;
@@ -683,7 +687,9 @@ export function bindModelClass<
 		}
 
 		static insert(data?: unknown | unknown[]) {
-			return data === undefined ? orm.insert(tb) : orm.insert(tb, data);
+			const db: Orm = orm;
+			const name: string = tb;
+			return data === undefined ? db.insert(name) : db.insert(name, data);
 		}
 
 		static update() {

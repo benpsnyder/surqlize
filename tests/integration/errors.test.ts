@@ -11,23 +11,14 @@ describe("Error handling integration tests", () => {
 		test("throws OrmError when using a non-edge table for relate", () => {
 			const { db } = getTestDb();
 
-			expect(() => {
-				db.relate(
-					"user" as never,
-					new RecordId("user", "alice"),
-					new RecordId("post", "post1"),
-				);
-			}).toThrow('"user" is not an edge table');
-
-			try {
-				db.relate(
-					"user" as never,
-					new RecordId("user", "alice"),
-					new RecordId("post", "post1"),
-				);
-			} catch (err) {
-				expect(err).toBeInstanceOf(OrmError);
-			}
+			const source = new RecordId("user", "alice");
+			const target = new RecordId("post", "post1");
+			const invalid = () => {
+				// @ts-expect-error A regular table cannot be used as a relation.
+				db.relate("user", source, target);
+			};
+			expect(invalid).toThrow('"user" is not an edge table');
+			expect(invalid).toThrow(OrmError);
 		});
 	});
 

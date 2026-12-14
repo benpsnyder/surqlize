@@ -19,6 +19,11 @@ import {
 	type TableDdl,
 	type TablePermissions,
 } from "./ddl/table-ddl";
+import {
+	type DescriptorKey,
+	type DescriptorRow,
+	hasDescriptor,
+} from "./descriptor-key";
 import type { FetchMark, TableFetchPaths } from "./table";
 /** A record mapping field names (excluding `id`, `in`, `out`) to their type definitions. */
 export type EdgeFields = Record<
@@ -26,25 +31,32 @@ export type EdgeFields = Record<
 	AbstractType
 >;
 
+type EdgeShape<
+	From extends string,
+	Tb extends string,
+	To extends string,
+	Fd extends EdgeFields,
+> = Fd extends { readonly id: DescriptorKey }
+	? Fd
+	: Fd & {
+			id: RecordType<Tb>;
+			in: RecordType<From>;
+			out: RecordType<To>;
+		};
+
 type GetEdgeSchemaType<
 	From extends string,
 	Tb extends string,
 	To extends string,
 	Fd extends EdgeFields,
-> = ObjectType<
-	Fd & {
-		id: RecordType<Tb>;
-		in: RecordType<From>;
-		out: RecordType<To>;
-	}
->;
+> = ObjectType<EdgeShape<From, Tb, To, Fd>>;
 
 type GetEdgeInferType<
 	From extends string,
 	Tb extends string,
 	To extends string,
 	Fd extends EdgeFields,
-> = GetEdgeSchemaType<From, Tb, To, Fd>["infer"];
+> = DescriptorRow<Fd, GetEdgeSchemaType<From, Tb, To, Fd>["infer"]>;
 
 /**
  * Schema definition for a SurrealDB edge (graph relationship) table.
@@ -101,31 +113,23 @@ export class EdgeSchema<
 	}
 
 	// An edge is immutable, so what it derives from its fields is built once.
-	private _fieldsCache?: Fd & {
-		id: RecordType<Tb>;
-		in: RecordType<From>;
-		out: RecordType<To>;
-	} & {};
+	private _fieldsCache?: EdgeShape<From, Tb, To, Fd>;
 	private _schemaCache?: GetEdgeSchemaType<From, Tb, To, Fd>;
 
-	get fields(): Fd & {
-		id: RecordType<Tb>;
-		in: RecordType<From>;
-		out: RecordType<To>;
-	} & {} {
+	get fields(): EdgeShape<From, Tb, To, Fd> {
 		if (!this._fieldsCache) {
-			this._fieldsCache = {
-				...this._fields,
-				// A schema that declares its own `id` keeps it. `in` and `out` define
-				// the edge, so they follow the declared fields and cannot be changed.
-				...("id" in this._fields ? {} : { id: t.record(this.tb) }),
-				in: t.record(this.from),
-				out: t.record(this.to),
-			} as Fd & {
-				id: RecordType<Tb>;
-				in: RecordType<From>;
-				out: RecordType<To>;
-			} & {};
+			// Generated descriptors already supply codecs for the edge key and
+			// both endpoints. Hand-authored edges derive them from table names.
+			this._fieldsCache = (
+				hasDescriptor(this)
+					? this._fields
+					: {
+							...this._fields,
+							...("id" in this._fields ? {} : { id: t.record(this.tb) }),
+							in: t.record(this.from),
+							out: t.record(this.to),
+						}
+			) as EdgeShape<From, Tb, To, Fd>;
 		}
 		return this._fieldsCache;
 	}

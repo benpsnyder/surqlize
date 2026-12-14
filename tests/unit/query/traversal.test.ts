@@ -391,7 +391,14 @@ describe("graph traversal — row-level sugar", () => {
 		expect(sql).toContain("$this.id");
 		expect(sql).toContain("$this.out.title");
 		expect(sql).toContain("$this.out.id");
-		expect(sql).toContain("FETCH in, out");
+		// The projected values are scalars. Fetching in/out now would target
+		// absent keys. Retaining the links does need both fetches.
+		expect(sql).not.toContain(" FETCH ");
+		const links = db
+			.select("authored")
+			.fetch("in", "out")
+			.return((e) => ({ in: e.in, out: e.out }));
+		expect(render(links)).toContain("FETCH in, out");
 	});
 
 	test("mixes a fetched link's nested field with the edge's own field", () => {
@@ -402,7 +409,7 @@ describe("graph traversal — row-level sugar", () => {
 		const sql = render(q);
 		expect(sql).toContain("$this.in.name.first");
 		expect(sql).toContain("$this.created");
-		expect(sql).toContain("FETCH in");
+		expect(sql).not.toContain(" FETCH ");
 	});
 });
 
