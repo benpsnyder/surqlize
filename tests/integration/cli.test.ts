@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import type { Subprocess } from "bun";
 import { Schedule, Schema } from "effect";
 import { Database, isWebSocketUrl, Namespace } from "surrealdb";
 import { SurrealClient } from "surrealdb/promise";
@@ -62,6 +63,10 @@ export const user = table("user", {
 `,
 		"utf-8",
 	);
+});
+
+afterAll(async () => {
+	if (dir) await rm(dir, { recursive: true, force: true });
 });
 
 /** Run `surqlize` with `args` in the temp directory. */
@@ -373,14 +378,30 @@ describe("init", () => {
  * the difference between selecting an environment and merely reporting one.
  */
 serverDescribe(ENGINE_LACKS.cli)("Named environments", () => {
-	const SECOND_PORT = 18098;
-	const second = `ws://127.0.0.1:${SECOND_PORT}`;
-
-	let server: { kill: () => void } | undefined;
-	let envDir: string;
+	const startupMs = 20_000;
+	let second: string;
+	let server: Subprocess | undefined;
+	let envDir: string | undefined;
 	let envNamespace: string;
 
-	beforeAll(async () => {
+	// Bun supports a per-hook timeout. Allow time for the readiness error to
+	// reach the runner before the hook times out, without changing test budgets.
+	const beforeServer: (setup: () => Promise<void>, timeoutMs: number) => void =
+		beforeAll;
+	beforeServer(async () => {
+		envDir = await mkdtemp(join(tmpdir(), "surqlize-env-"));
+		const listener = Bun.listen({
+			hostname: "127.0.0.1",
+			port: 0,
+			socket: {
+				data(socket) {
+					socket.end();
+				},
+			},
+		});
+		const port = listener.port;
+		listener.stop(true);
+		second = `ws://127.0.0.1:${port}`;
 		server = Bun.spawn(
 			[
 				"surreal",
@@ -390,15 +411,14 @@ serverDescribe(ENGINE_LACKS.cli)("Named environments", () => {
 				"--pass",
 				"root",
 				"--bind",
-				`127.0.0.1:${SECOND_PORT}`,
+				`127.0.0.1:${port}`,
 				"memory",
 			],
 			{ stdout: "ignore", stderr: "ignore" },
 		);
 
-		await waitForHealth(SECOND_PORT);
+		await waitForHealth(server, port);
 
-		envDir = await mkdtemp(join(tmpdir(), "surqlize-env-"));
 		// The servers outlive a single run, so each run needs its own namespace
 		// or the previous run's tables look like this one's.
 		envNamespace = `envtest_${Date.now()}`;
@@ -425,30 +445,50 @@ export const widget = table("widget", { name: t.string() });
 };`,
 			"utf-8",
 		);
-	});
+	}, startupMs + 5_000);
 
 	afterAll(async () => {
-		server?.kill();
-		await rm(envDir, { recursive: true, force: true });
+		try {
+			if (server && server.exitCode === null && server.signalCode === null) {
+				server.kill();
+				await Promise.race([server.exited, Bun.sleep(2_000)]);
+				if (server.exitCode === null && server.signalCode === null) {
+					server.kill("SIGKILL");
+				}
+				await server.exited;
+			}
+		} finally {
+			if (envDir) await rm(envDir, { recursive: true, force: true });
+		}
 	});
 
-	/** Wait for a SurrealDB instance to answer on `port`. */
-	async function waitForHealth(port: number): Promise<void> {
-		for (let attempt = 0; attempt < 60; attempt++) {
+	async function waitForHealth(child: Subprocess, port: number): Promise<void> {
+		const deadline = performance.now() + startupMs;
+		while (performance.now() < deadline) {
+			if (child.exitCode !== null || child.signalCode !== null) {
+				throw new Error(
+					`Secondary SurrealDB exited before becoming healthy on port ${port} (${child.signalCode ?? child.exitCode})`,
+				);
+			}
 			try {
-				const response = await fetch(`http://127.0.0.1:${port}/health`);
+				const response = await fetch(`http://127.0.0.1:${port}/health`, {
+					signal: AbortSignal.timeout(500),
+				});
+				await response.body?.cancel();
 				if (response.ok) return;
 			} catch {
-				// Not up yet
+				// The server may still be initializing its datastore.
 			}
-			await Bun.sleep(150);
+			await Promise.race([child.exited, Bun.sleep(150)]);
 		}
-
-		throw new Error(`SurrealDB did not start on port ${port}`);
+		throw new Error(
+			`Secondary SurrealDB did not become healthy on port ${port} within ${startupMs}ms`,
+		);
 	}
 
 	/** Run `surqlize` in the environment fixture directory, with no SURREAL_* set. */
 	async function run(...args: string[]): Promise<Run> {
+		if (!envDir) throw new Error("Missing environment fixture directory");
 		const env = { ...process.env };
 		for (const key of Object.keys(env)) {
 			if (key.startsWith("SURREAL_")) delete env[key];

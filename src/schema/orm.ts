@@ -135,10 +135,19 @@ type ValueTupleTypes<V extends readonly unknown[]> = {
 	-readonly [K in keyof V]: ValueType<V[K]>;
 };
 
+// Infer the element before recursing. Indexing an unresolved V with number
+// makes TypeScript 7.1 expand value() indefinitely when comparing two Orms.
+// Keep the element union together, including for readonly arrays.
+type ValueListType<V extends readonly unknown[]> = [V] extends [
+	readonly (infer Item)[],
+]
+	? ArrayType<ValueType<Item>>
+	: never;
+
 type ValueArrayType<V extends readonly unknown[]> = V extends readonly []
 	? ArrayType<NeverType>
 	: number extends V["length"]
-		? ArrayType<ValueType<V[number]>>
+		? ValueListType<V>
 		: ValueTupleTypes<V> extends infer T extends AbstractType[]
 			? ArrayType<T>
 			: never;

@@ -7,11 +7,11 @@ import * as TestTransport from "surrealdb/testing";
 // Strict, invariant type-equality check (not mere assignability), so the
 // assertions below fail if an inferred shape drifts in *either* direction —
 // a missing or extra field is caught, not just an incompatible one.
-type Equal<A, B> =
+export type Equal<A, B> =
 	(<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2
 		? true
 		: false;
-type Expect<T extends true> = T;
+export type Expect<T extends true> = T;
 
 const user = table("user", {
 	name: t.string(),
@@ -57,3 +57,22 @@ const _linked: TableSchema = account;
 void [_bare, _wide, _linked];
 
 void (null as _AssertQuery | _AssertUser | _AssertModel | null);
+
+declare const nested: readonly (readonly { label: string }[])[];
+const value = db.value(nested);
+export type Nested = Expect<
+	Equal<t.infer<typeof value>, { label: string }[][]>
+>;
+const tuple = db.value(["test", 1]);
+export type Tuple = Expect<Equal<t.infer<typeof tuple>, [string, number]>>;
+
+const projected = db.transaction(async (tx) => {
+	// @ts-expect-error A transaction cannot start another transaction.
+	tx.transaction(async () => 1);
+	// @ts-expect-error No unregistered tables inside a transaction.
+	tx.select("missing");
+	return await tx.select("user").return((row) => ({ name: row.name }));
+});
+export type Projected = Expect<
+	Equal<typeof projected, Promise<{ name: string }[]>>
+>;

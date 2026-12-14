@@ -38,7 +38,7 @@ A type-safe TypeScript ORM for SurrealDB that provides full type inference, a fl
 
 ## surqlize 1.0 alpha
 
-This branch is an alpha of surqlize 1.0. It is a proposal on a fork, not a SurrealDB release. It runs on the `surrealdb` 3.0 client, version `3.0.0-alpha.2`, which is not on npm yet. Bun and pnpm install that client, and surqlize itself, from git: see [Installation](#installation).
+This fork proposes surqlize 1.0 on the Effect-native `surrealdb` SDK. The alpha.5 candidate uses SDK 3.0.0-alpha.6. See [Installation](#installation) for package refs and [the roadmap](v1/ROADMAP.md) for remaining work.
 
 What changed for you, coming from surqlize on `surrealdb` 2.x (each change, with a before and after, is in [`MIGRATING.md`](MIGRATING.md)):
 
@@ -66,27 +66,29 @@ The query builder and the schema work as they did. Three things differ, each in 
 
 ## Installation
 
+The examples target the alpha.5 package tag. Until the tag exists, test the candidate from a local build with `bun ci` and `bun scripts/check-consumers.ts`. The script packs the build and checks it from temporary projects with and without the optional peers.
+
 surqlize 1.0 and the `surrealdb` 3.0 SDK are not on npm. Each installs from git, from a package ref: a tag whose commit holds only the built package, with no scripts and no development dependencies. Neither needs a build step or a build allowance.
 
 | Package | From |
 | --- | --- |
-| `surqlize` | `github:benpsnyder/surqlize#surqlize-1.0.0-alpha.4` |
-| `surrealdb` | `github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.5` |
+| `surqlize` | `github:benpsnyder/surqlize#surqlize-1.0.0-alpha.5` |
+| `surrealdb` | `github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.6` |
 | `effect` | npm, `^4.1.7` |
 | `@surrealdb/node`, the embedded engine, if you use it | `github:benpsnyder/surrealdb.js#surrealdb-node-4.0.0-1e43cdd00c54` |
-| `@surrealdb/node-native`, the engine's native addon | npm, `^4.0.0` |
-| `effect-surrealkit`, for `surqlize/surrealkit`, if you use it | `github:benpsnyder/surrealkit#effect-surrealkit-1.0.0-rc.5` |
+| `@surrealdb/node-native`, the engine's native addon | npm, `4.0.2` |
+| `effect-surrealkit`, for `surqlize/surrealkit`, if you use it | `github:benpsnyder/surrealkit#effect-surrealkit-1.0.0-rc.7` |
 
 ### Bun
 
 ```bash
-bun add surqlize@github:benpsnyder/surqlize#surqlize-1.0.0-alpha.4 \
-  surrealdb@github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.5 \
+bun add surqlize@github:benpsnyder/surqlize#surqlize-1.0.0-alpha.5 \
+  surrealdb@github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.6 \
   effect@^4.1.7
 
 # The embedded engine, if you use it
 bun add @surrealdb/node@github:benpsnyder/surrealdb.js#surrealdb-node-4.0.0-1e43cdd00c54 \
-  @surrealdb/node-native@^4.0.0
+  @surrealdb/node-native@4.0.2
 ```
 
 None of these packages runs a script when it is installed, so none needs a `trustedDependencies` entry; `bun pm untrusted` lists none.
@@ -101,11 +103,11 @@ packages:
 
 catalogs:
   surreal:
-    surqlize: github:benpsnyder/surqlize#surqlize-1.0.0-alpha.4
-    surrealdb: github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.5
+    surqlize: github:benpsnyder/surqlize#surqlize-1.0.0-alpha.5
+    surrealdb: github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.6
     effect: ^4.1.7
     "@surrealdb/node": github:benpsnyder/surrealdb.js#surrealdb-node-4.0.0-1e43cdd00c54
-    "@surrealdb/node-native": ^4.0.0
+    "@surrealdb/node-native": 4.0.2
 ```
 
 and take them from it in each project's `package.json`:
@@ -128,18 +130,18 @@ Then `pnpm install`. None of these packages needs an `allowBuilds` entry.
 
 A branch or commit of this repository, rather than its package ref, builds `dist/` with its `prepare` script when it is installed, so it needs a build allowance: Bun blocks the script unless `surqlize` is in `trustedDependencies`, and pnpm refuses the install (`ERR_PNPM_GIT_DEP_PREPARE_NOT_ALLOWED`) unless `surqlize` is in `allowBuilds`.
 
-A package ref is made from a commit with `bun run package-ref <commit> [--tag <name>]`: from a clean clone at that commit it installs, builds, and packs surqlize with `bun pm pack --ignore-scripts`, then writes a commit with no parent whose tree is exactly the packed package. With `--tag` it tags that commit `surqlize-<version>`, or `surqlize-<version>-<12 hex digits of the commit>` for a commit not yet released; it refuses a tag that exists here or on `origin`, and it never pushes.
+A package ref is made from a commit with `bun run package-ref <commit> [--tag <name>]`: it exports that commit with `git archive`, installs from the frozen lockfile and packs the build with `bun pm pack --ignore-scripts`, then writes a commit with no parent whose tree is exactly the packed package. With `--tag` it tags that commit `surqlize-<version>`, or `surqlize-<version>-<12 hex digits of the commit>` for a commit not yet released; it refuses a tag that exists here or on `origin`, and it never pushes.
 
 ### Requirements
 
-- **SurrealDB server ≥ 3.0** — surqlize targets the SurrealDB 3.x server. Some
+- **SurrealDB server ≥ 3.0** — CI exercises the 3.x and 4.0 server lines. Some
   features degrade or are unavailable on older servers; for example, filtering
   or projecting a live query relies on query parameters that require **server ≥
   3.0** (`FETCH` requires ≥ 2.2.0).
-- **`surrealdb` JavaScript SDK 3.0 (`^3.0.0-alpha.2`)** and **`effect`
+- **`surrealdb` JavaScript SDK 3.0 (`^3.0.0-alpha.3`)** and **`effect`
   `^4.1.7`**, its peer — both declared as peer dependencies, so install them
   alongside surqlize. (The SDK and the server are versioned independently.)
-- **TypeScript 5, 6 or 7** for full type inference.
+- **TypeScript 5.9 or later** with strict checking, matching the SDK's minimum. CI also exercises the TypeScript 7.1 beta and release candidate. The SDK alpha.6 peer range includes the beta and may warn on the release candidate.
 
 ### One copy of `surrealdb`
 
@@ -202,10 +204,10 @@ type Result = t.infer<typeof query>;
 
 ### On the embedded engine
 
-`@surrealdb/node` runs SurrealDB inside your process, in Node.js 22.19 or later, Bun or Deno, with no server. In the 3.0 client an engine is a transport layer: put `Surreal.layer` on `NodeEngine.layer({ storage })` and connect that layer. `@surrealdb/node-native` is the engine itself; 4.0.1 embeds SurrealDB 4.0.1, and installs its platform's build with no build step.
+`@surrealdb/node` runs SurrealDB inside your process, in Node.js 22.19 or later, Bun or Deno, with no server. In the 3.0 client an engine is a transport layer: put `Surreal.layer` on `NodeEngine.layer({ storage })` and connect that layer. `@surrealdb/node-native` is the engine itself; 4.0.2 embeds SurrealDB 4.0.2, and installs its platform's build with no build step.
 
 ```bash
-bun add @surrealdb/node@github:benpsnyder/surrealdb.js#surrealdb-node-4.0.0-1e43cdd00c54 @surrealdb/node-native@4.0.1
+bun add @surrealdb/node@github:benpsnyder/surrealdb.js#surrealdb-node-4.0.0-1e43cdd00c54 @surrealdb/node-native@4.0.2
 ```
 
 ```typescript
@@ -2959,7 +2961,7 @@ different table (`n.out("wrote").out("post")`) is a compile error.
 
 Notes and limits:
 
-- Recursive paths need SurrealDB 2.1 or newer; the CI matrix (3.0.5 to 4.0.1) is
+- Recursive paths need SurrealDB 2.1 or newer; the CI matrix (3.0.5 to 4.0.2) is
   covered by the integration tests.
 - `shortest` is unbounded. If the target is the start record itself, the result
   is `NONE` unless a cycle leads back to it, in which case the result is the walk

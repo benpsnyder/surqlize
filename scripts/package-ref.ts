@@ -3,13 +3,13 @@
  * commit of its own, so that Bun and pnpm install it from git with no build step and no build
  * allowance.
  *
- * From a clean clone of this repository at that commit it installs from the lockfile with no
- * scripts, builds `dist/` with `bun run build`, drops the manifest's scripts and development
- * dependencies, and packs the package with `bun pm pack --ignore-scripts`. It then writes, in
+ * From a source archive of that commit it installs from the lockfile with no
+ * scripts, builds `dist/` with `bun run build`, drops scripts, development dependencies and root
+ * overrides, and packs the package with `bun pm pack --ignore-scripts`. It then writes, in
  * this repository's object store, a commit with no parent whose tree is exactly the packed
  * package: the contents of the tarball's `package/` folder. It prints that commit.
  *
- * It refuses a packed manifest with scripts, development dependencies, or a dependency that does
+ * It refuses packed scripts, development dependencies, overrides, or a dependency that does
  * not resolve from npm (`workspace:`, `file:`, `link:` or a path). With `--tag <name>` it tags the
  * commit locally, and refuses a name that is not one of the two `refNames` gives, or that is a
  * tag already, here or on `origin`: a tag never moves. It never pushes.
@@ -53,7 +53,7 @@ export const isRefName = (
 const notFromNpm = /^(workspace:|file:|link:|portal:|\.{0,2}\/|~\/)/;
 
 /**
- * What is wrong with the manifest of a package ref: any script, development dependencies, or a
+ * What is wrong with the manifest of a package ref: scripts, development dependencies, overrides, or a
  * dependency of any kind whose specifier does not resolve from npm. Empty when nothing is.
  */
 export const manifestProblems = (manifest: unknown): readonly string[] => {
@@ -67,6 +67,7 @@ export const manifestProblems = (manifest: unknown): readonly string[] => {
 	}
 	if (Reflect.has(manifest, "devDependencies"))
 		problems.push("devDependencies are kept");
+	if (Reflect.has(manifest, "overrides")) problems.push("overrides are kept");
 	for (const field of [
 		"dependencies",
 		"peerDependencies",
@@ -91,11 +92,16 @@ const dependencyProblems = (field: string, entries: unknown): string[] => {
 		);
 };
 
-/** The manifest packed into a ref: surqlize's, without its scripts and development dependencies. */
+/** Leave SDK selection to the consumer. A root override can conflict with the packed SDK peer. */
 export const refManifest = (
 	manifest: Record<string, unknown>,
 ): Record<string, unknown> => {
-	const { scripts: _scripts, devDependencies: _dev, ...rest } = manifest;
+	const {
+		scripts: _scripts,
+		devDependencies: _dev,
+		overrides: _overrides,
+		...rest
+	} = manifest;
 	return rest;
 };
 
@@ -177,11 +183,13 @@ const main = (args: readonly string[]): void => {
 
 	const work = mkdtempSync(join(tmpdir(), "surqlize-package-ref-"));
 	try {
-		const clone = join(work, "clone");
-		run(["git", "clone", "--quiet", "--no-checkout", root, clone], work);
-		run(["git", "checkout", "--quiet", "--detach", commit], clone);
+		const source = join(work, "source");
+		const archive = join(work, "source.tar");
+		mkdirSync(source);
+		run(["git", "archive", "--format=tar", "--output", archive, commit], root);
+		run(["tar", "-xf", archive, "-C", source], work);
 		const manifest = JSON.parse(
-			readFileSync(join(clone, "package.json"), "utf8"),
+			readFileSync(join(source, "package.json"), "utf8"),
 		);
 		const version: string = manifest.version;
 		if (tag !== undefined) {
@@ -200,10 +208,10 @@ const main = (args: readonly string[]): void => {
 			}
 		}
 
-		run(["bun", "install", "--frozen-lockfile", "--ignore-scripts"], clone);
-		run(["bun", "run", "build"], clone);
+		run(["bun", "install", "--frozen-lockfile", "--ignore-scripts"], source);
+		run(["bun", "run", "build"], source);
 		writeFileSync(
-			join(clone, "package.json"),
+			join(source, "package.json"),
 			`${JSON.stringify(refManifest(manifest), null, "\t")}\n`,
 		);
 		const packed = join(work, "packed");
@@ -218,7 +226,7 @@ const main = (args: readonly string[]): void => {
 				"--destination",
 				packed,
 			],
-			clone,
+			source,
 		);
 		const tarball = readdirSync(packed).find((file) => file.endsWith(".tgz"));
 		if (tarball === undefined) {
