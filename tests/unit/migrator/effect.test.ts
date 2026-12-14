@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { Effect, Layer } from "effect";
-import { type CallFailure, type Connection, Surreal } from "surrealdb";
+import {
+	type CallFailure,
+	type Connection,
+	RecordId,
+	Surreal,
+} from "surrealdb";
 import { type SurrealConnection, t, table } from "../../../src";
 import {
 	type AppliedMigration,
@@ -56,8 +61,15 @@ function service(replies: Record<string, unknown> = {}) {
 		for (const [match, reply] of Object.entries(replies)) {
 			if (text.includes(match)) return reply as unknown[];
 		}
-		if (text.startsWith("CREATE")) {
-			return [[{ id: "_migrations:new", ...(bindings?.migration as object) }]];
+		if (text.startsWith("SELECT * FROM")) return [[]];
+		if (text.startsWith("BEGIN TRANSACTION;")) {
+			return [
+				{
+					id: new RecordId("_migrations", "new"),
+					...(bindings?.migration as object),
+				},
+				undefined,
+			];
 		}
 		return [{}];
 	};
@@ -88,7 +100,8 @@ describe("Migrator, over the Surreal service", () => {
 		);
 
 		expect(pending.hasChanges).toBe(true);
-		expect(sent[0]).toBe("INFO FOR DB;");
+		expect(sent[0]).toStartWith("SELECT * FROM _migrations");
+		expect(sent[1]).toBe("INFO FOR DB;");
 		expect(sent.some((s) => s.startsWith("DEFINE TABLE user"))).toBe(false);
 	});
 
@@ -98,12 +111,12 @@ describe("Migrator, over the Surreal service", () => {
 			Migrator.migrate([user]).pipe(Effect.provide(layer)),
 		);
 
-		expect(recorded?.id).toBe("_migrations:new");
+		expect(recorded?.id).toEqual(new RecordId("_migrations", "new"));
 		expect(recorded?.checksum).toBe(checksum(recorded?.up ?? []));
-		expect(sent.filter((s) => s.startsWith("DEFINE TABLE user"))).toHaveLength(
-			1,
-		);
-		expect(sent.at(-1)).toStartWith("CREATE _migrations");
+		expect(sent.filter((s) => s.includes("DEFINE TABLE user"))).toHaveLength(1);
+		expect(sent.at(-1)).toStartWith("BEGIN TRANSACTION;");
+		expect(sent.at(-1)).toContain("CREATE ONLY _migrations");
+		expect(sent.at(-1)).toEndWith("COMMIT TRANSACTION;");
 	});
 
 	test("rollback fails with MigrationModifiedError, a tagged error", async () => {

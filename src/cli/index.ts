@@ -21,7 +21,7 @@ import {
 	SurrealAuthenticationError,
 } from "surrealdb";
 import { Migrator } from "../migrator";
-import { rollbackable } from "../migrator/migrate";
+import { checkOrder, rollbackable } from "../migrator/migrate";
 import { type CliConfig, listEnvironments, resolveConfig } from "./config";
 import { fail, say, style } from "./output";
 import { type Definition, readDefinitions } from "./schema";
@@ -449,7 +449,7 @@ function migrateCommand(
 				}
 			}
 
-			const result = yield* Migrator.migrate(definitions, options);
+			const result = yield* Migrator.migrate(definitions, options, pending);
 			yield* say.success(`Applied ${result?.up.length ?? 0} statement(s)`);
 			return 0;
 		}),
@@ -490,6 +490,7 @@ function rollbackCommand(
 		}
 
 		// Refused here rather than after the prompt: there is nothing to confirm
+		yield* checkOrder(history);
 		yield* rollbackable(last);
 
 		yield* say.info(style.bold("Statements to apply:"));
@@ -501,7 +502,7 @@ function rollbackCommand(
 			return 1;
 		}
 
-		yield* Migrator.rollback();
+		yield* Migrator.rollback(last);
 		yield* say.success("Rolled back");
 		return 0;
 	}).pipe(Effect.provide(connection(config)));
@@ -524,12 +525,22 @@ function confirm(count: number): Effect.Effect<boolean> {
 		);
 
 		const answer = yield* Effect.callback<string>((resume) => {
-			const listener = (data: Buffer) =>
-				resume(Effect.succeed(data.toString().trim()));
-			process.stdin.once("data", listener);
-			return Effect.sync(() => {
-				process.stdin.off("data", listener);
-			});
+			const input = process.stdin;
+			const flowing = input.readableFlowing;
+			const finish = (text: string) => {
+				release();
+				resume(Effect.succeed(text));
+			};
+			const onData = (data: Buffer) => finish(data.toString().trim());
+			const onEnd = () => finish("");
+			function release() {
+				input.off("data", onData);
+				input.off("end", onEnd);
+				if (!flowing) input.pause();
+			}
+			input.once("end", onEnd);
+			input.once("data", onData);
+			return Effect.sync(release);
 		});
 
 		return /^y(es)?$/i.test(answer);

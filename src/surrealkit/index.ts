@@ -32,7 +32,6 @@ import type {
 	Surreal,
 	Uuid,
 } from "surrealdb";
-import { isVersionSupported } from "surrealdb";
 import { OrmError } from "../error";
 import {
 	type DescriptorCodecs,
@@ -62,6 +61,7 @@ import {
 	type UnionType,
 	type UuidType,
 } from "../types";
+import { verifiedServer } from "../utils/server-version";
 
 // Declaration emit needs public names for inferred fromTable() results.
 export { EdgeSchema, TableSchema };
@@ -488,11 +488,7 @@ function checkVisibleRead(
 		!Object.values(descriptor.fieldPermissions ?? {}).some(conditionalChildren)
 	)
 		return;
-	if (
-		!version ||
-		!/^(?:surrealdb-)?\d+\.\d+\.\d+(?:\+[a-z0-9.-]+)?$/i.test(version) ||
-		!isVersionSupported(version, "3.1.6")
-	)
+	if (!verifiedServer(version, "3.1.6"))
 		throw new OrmError(
 			"Nested field permissions require a verified server version from 3.1.6. Pass serverVersion from the connected client or select only public fields.",
 		);

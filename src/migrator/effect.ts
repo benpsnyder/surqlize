@@ -64,19 +64,21 @@ export const plan = (
 export const migrate = (
 	schemas: (DefinableSchema | DatabaseEntity)[],
 	options: DiffOptions = {},
+	expected?: MigrationPlan,
 ): Effect.Effect<AppliedMigration | null, MigrateFailure, Surreal> =>
-	Surreal.use((db) => migrateWith(sendOn(db), schemas, options));
+	Surreal.use((db) =>
+		migrateWith(sendOn(db), schemas, options, expected, db.version),
+	);
 
 /**
  * Undo the most recent migration. It succeeds with the migration undone, or
  * `null` when there is no history, and fails with `MigrationModifiedError` or
  * `IrreversibleMigrationError` when the migration cannot be undone.
  */
-export const rollback = (): Effect.Effect<
-	AppliedMigration | null,
-	RollbackFailure,
-	Surreal
-> => Surreal.use((db) => rollbackWith(sendOn(db)));
+export const rollback = (
+	expected?: AppliedMigration,
+): Effect.Effect<AppliedMigration | null, RollbackFailure, Surreal> =>
+	Surreal.use((db) => rollbackWith(sendOn(db), expected, db.version));
 
 /** Every migration that has been applied, oldest first. */
 export const applied = (): Effect.Effect<

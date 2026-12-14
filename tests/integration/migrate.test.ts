@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { Schema } from "effect";
 import { expr, type Orm, t, table } from "../../src";
-import { Migrator } from "../../src/migrate";
+import { introspect, Migrator } from "../../src/migrate";
 import {
 	applied,
 	checksum,
@@ -93,7 +93,7 @@ describe("Applying and reversing migrations", () => {
 		const first = await migrate(client, [original]);
 		if (!first) return expect.unreachable("Expected a legacy table");
 		await client.query(
-			"UPDATE _migrations SET ordinal = NONE, appliedAt = '2099-01-01T00:00:00.000Z';",
+			"DELETE _migrations:__surqlize_head; UPDATE _migrations SET ordinal = NONE, historyChecksum=NONE, appliedAt = '2099-01-01T00:00:00.000Z';",
 		);
 		await client.query('CREATE legacy:one SET body = "kept";');
 		const second = await migrate(client, [
@@ -112,6 +112,101 @@ describe("Applying and reversing migrations", () => {
 		expect(
 			(await plan(client, [original], { removeMissing: true })).up,
 		).toEqual([]);
+	});
+
+	test("a second owner changing the plan invalidates both previews", async () => {
+		const client = db().surreal;
+		const existing = table("existing", { body: t.string() });
+		const extra = table("extra", { body: t.string() });
+		const selected = await migrate(client, [existing]);
+		if (!selected) return expect.unreachable("Expected a first migration");
+		const options = { removeMissing: true };
+		const proposal = await plan(client, [], options);
+		const owner = await client.fork();
+		try {
+			await migrate(owner, [existing, extra]);
+			await owner.query('CREATE extra:one SET body = "keep";');
+			await expect(migrate(client, [], options, proposal)).rejects.toThrow(
+				/preview changed/,
+			);
+			await expect(
+				client.runEffect(Migrator.rollback(selected)),
+			).rejects.toThrow(/preview changed/);
+			expect(await applied(owner)).toHaveLength(2);
+			expect(await owner.query("SELECT VALUE body FROM extra;")).toEqual([
+				["keep"],
+			]);
+		} finally {
+			await owner.close();
+		}
+	});
+
+	test("an identical schema plan cannot remove a replacement that arrived during confirmation", async () => {
+		const client = db().surreal;
+		const keep = table("keep", { name: t.string() });
+		const owner = await client.fork();
+		const opts = { removeMissing: true };
+		try {
+			await migrate(client, [keep]);
+			const preview = await plan(client, [], opts);
+			await rollback(owner);
+			await migrate(owner, [keep]);
+			await owner.query('CREATE keep:one SET name = "replacement";');
+			const current = await plan(owner, [], opts);
+			expect(current.up).toEqual(preview.up);
+			expect(current.down).toEqual(preview.down);
+			await expect(
+				client.runEffect(Migrator.migrate([], opts, preview)),
+			).rejects.toThrow(/preview changed/);
+			expect(await owner.query("SELECT VALUE name FROM keep;")).toEqual([
+				["replacement"],
+			]);
+			expect(await applied(owner)).toHaveLength(1);
+		} finally {
+			await owner.close();
+		}
+	});
+	test("a change to the stored forward checksum stops further writes", async () => {
+		const client = db().surreal;
+		const first = table("keep", { name: t.string() });
+		const entry = await migrate(client, [first]);
+		await client.query('UPDATE $row SET checksum = "incorrect"', {
+			bindings: { row: entry?.id },
+		});
+		await expect(
+			migrate(client, [first, table("later", { name: t.string() })]),
+		).rejects.toThrow(/modified since it was applied/);
+	});
+
+	test("an old writer appending history forces reconciliation before another change", async () => {
+		const client = db().surreal;
+		const initial = table("existing", { body: t.string() });
+		const append = table("later", { body: t.string() });
+		await migrate(client, [initial]);
+		await client.query('CREATE existing:one SET body = "keep";');
+		await client.query("CREATE _migrations CONTENT $entry;", {
+			bindings: {
+				entry: {
+					appliedAt: "2025-01-01T00:00:00.000Z",
+					up: [],
+					down: [],
+					checksum: checksum([]),
+				},
+			},
+		});
+		await expect(rollback(client)).rejects.toThrow(
+			/Cannot determine migration order/,
+		);
+		await expect(migrate(client, [initial, append])).rejects.toThrow(
+			/Cannot determine migration order/,
+		);
+		expect(await client.query("SELECT VALUE body FROM existing;")).toEqual([
+			["keep"],
+		]);
+		await expect(plan(client, [initial, append])).rejects.toThrow(
+			/Cannot determine migration order/,
+		);
+		expect((await introspect(client)).tables.later).toBeUndefined();
 	});
 
 	test("the migrations table is not mistaken for schema drift", async () => {

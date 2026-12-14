@@ -6,6 +6,30 @@ The schema (`table`, `edge`, `t.*`) and the query builder (`db.select()`, `db.cr
 
 This guide covers what surqlize users meet. For every 2.x call of the SDK itself and its 3.0 form, see [the SDK's MIGRATING.md](https://github.com/benpsnyder/surrealdb.js/blob/v3-effect-alpha.8/MIGRATING.md).
 
+## Migration history from alpha.6 and earlier
+
+**Back up the database and test a restore before upgrading the migration writer.** Older versions select an inverse by a millisecond timestamp. If two applications share a timestamp, or the clock moves backwards, an older client can reverse the wrong migration and remove a populated table. An earlier client can also show a preview and execute a different change after confirmation.
+
+Use a single writer version for each database. Stop older writers before the first new change. Each new entry records its application order and a checksum covering its timestamp, position, forward text and inverse. The checksums detect accidental changes. Restrict write access to migration history to the migration owner. History contains a reserved `_migrations:__surqlize_head` record. Read entries with `applied()` or the CLI status command. Keep the marker and the entries together when making a backup.
+
+The new writer can extend an unambiguous older history. It stops on tied legacy timestamps, an invalid position or a history that no longer matches its marker. The time order of multiple legacy entries alone cannot prove which change came last. Automatic undo stops at that boundary. Compare the applied changes, catalog and populated rows against a verified backup and the original change records. Rehearse recovery on a copy. Guessing an order from record ids can remove data.
+
+To approve exactly what you reviewed, pass the result of `plan` as the final argument to `migrate(client, definitions, options, preview)` or the selected history entry to `rollback(client, entry)`. The Effect equivalents are `Migrator.migrate(definitions, options, preview)` and `Migrator.rollback(entry)`. The CLI does this for its previews. A changed selection requires a new preview. Keep other schema tools idle while applying changes. The shared revision coordinates cooperating migration writers.
+
+If the connection closes during a migration or undo, the database may have committed the change. Reconnect and check the schema, history and affected rows before deciding what to do. Reinstalling an old package cannot restore a database. To go back to an old writer, restore the compatible database backup, code, generated files and lockfile together, then reconcile later writes.
+
+### Changing a full-text analyzer
+
+Pause other writers while changing the schema. On a populated table, changing an analyzer under its existing name can change tokenization while the old search terms remain indexed. Use a new analyzer name. On 3.x a synchronous index build can only see a previously committed analyzer. A background build can report success before the index works.
+
+For a populated 3.x table, use three separately reviewed migrations, each with a complete definition of the objects you intend to keep.
+
+1. Declare the new analyzer alongside the old one. Leave the index on the old analyzer.
+2. Switch the index to the new analyzer while both exist. On 3.0.5, or when using a query-only connection that cannot report a version, give the index a new name and supply the previous name through `previousNames`. An in-place rebuild on that version can leave different search results after a failed change. Verify searches using existing mixed-case text and compare the rows and index definitions.
+3. Retire the old analyzer only after the new index works. Reverse the three steps in the opposite order to go back.
+
+On 4.0.2 a populated index can switch to a new analyzer in one transaction. The migrator checks both directions and rechecks any required empty table inside the write transaction. If an older migration needs an unavailable analyzer during reversal, stop and verify recovery on a populated copy before proceeding.
+
 ## From 1.0.0-alpha.5
 
 Upgrade the SDK and ORM together. Use SDK alpha.8 with this version of the ORM and regenerate any Kit modules with rc.8. Keep the previous lockfile and generated modules together if you need to return to alpha.5 and SDK alpha.7. Import the ORM and the optional adapter as ES modules so they share class identities.

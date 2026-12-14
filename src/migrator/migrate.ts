@@ -1,5 +1,5 @@
-import { Clock, Effect } from "effect";
-import { RecordId } from "surrealdb";
+import { Clock, Effect, Predicate } from "effect";
+import { type CallFailure, RecordId } from "surrealdb";
 import type { QueryConnection } from "../query/request";
 import type { DefinableSchema } from "../schema/ddl/define";
 import type { DatabaseEntity } from "../schema/ddl/entities";
@@ -14,8 +14,20 @@ import {
 	type RollbackFailure,
 	type Send,
 	sendThrough,
+	serverVersion,
 } from "./errors";
-import { introspectWith, MIGRATIONS_TABLE } from "./introspect";
+import {
+	applyHistory,
+	HISTORY_MARKER,
+	type HistorySnapshot,
+	undoHistory,
+} from "./history-write";
+import {
+	type CurrentSchema,
+	introspectWith,
+	MIGRATIONS_TABLE,
+} from "./introspect";
+import { checkSearch } from "./search";
 import { unrestorableAccess } from "./secrets";
 
 /** A migration that has been applied, as recorded in the database. */
@@ -23,6 +35,9 @@ export interface AppliedMigration {
 	/** When it ran, and what makes it unique: the record SurrealDB stored it as. */
 	id: RecordId | string;
 	appliedAt: string;
+	/** Present together on entries recorded in application order since alpha.7. */
+	ordinal?: number;
+	historyChecksum?: string;
 	/**
 	 * The statements that were run, in the form `plan()` reports as `display`: a
 	 * signing key is replaced by a placeholder, never recorded.
@@ -36,6 +51,12 @@ export interface AppliedMigration {
 
 /** What `plan()` worked out needs doing. */
 export interface MigrationPlan extends Diff {
+	/** The history used to produce this preview, including an empty history. */
+	readonly history: {
+		readonly revision: string | null;
+		readonly count: number;
+		readonly headId: string | null;
+	};
 	/** Whether there is anything to apply. */
 	hasChanges: boolean;
 }
@@ -58,21 +79,30 @@ export function plan(
 /**
  * Bring the database in line with the schema, recording what was done.
  *
- * Statements run in one query so SurrealDB applies them together — a failure
- * part-way leaves the earlier statements applied, which is why `plan()` exists
- * and why the CLI shows the plan before running it.
+ * The changes and the history entry commit in one transaction. After a lost
+ * reply, read the schema and history before deciding whether to apply again.
  *
  * @param surreal - A session pointed at the target namespace and database
  * @param schemas - The tables and edges the schema declares
  * @param options - How to treat undeclared tables and fields
+ * @param expected - An optional preview. A changed plan is refused.
  * @returns The migration that was recorded, or null when nothing needed doing
  */
 export function migrate(
 	surreal: QueryConnection,
 	schemas: (DefinableSchema | DatabaseEntity)[],
 	options: DiffOptions = {},
+	expected?: MigrationPlan,
 ): Promise<AppliedMigration | null> {
-	return Effect.runPromise(migrateWith(sendThrough(surreal), schemas, options));
+	return Effect.runPromise(
+		migrateWith(
+			sendThrough(surreal),
+			schemas,
+			options,
+			expected,
+			serverVersion(surreal),
+		),
+	);
 }
 
 /**
@@ -83,12 +113,16 @@ export function migrate(
  * would set it to a value anyone can sign a token with.
  *
  * @param surreal - A session pointed at the target namespace and database
+ * @param expected - The optional history entry the caller approved for reversal
  * @returns The migration that was undone, or null when there is no history
  */
 export function rollback(
 	surreal: QueryConnection,
+	expected?: AppliedMigration,
 ): Promise<AppliedMigration | null> {
-	return Effect.runPromise(rollbackWith(sendThrough(surreal)));
+	return Effect.runPromise(
+		rollbackWith(sendThrough(surreal), expected, serverVersion(surreal)),
+	);
 }
 
 /**
@@ -107,59 +141,151 @@ export const planWith = (
 	options: DiffOptions = {},
 ): Effect.Effect<MigrationPlan, MigrateFailure> =>
 	Effect.gen(function* () {
+		const { snapshot } = yield* historyWith(send);
 		const current = yield* introspectWith(send);
-		const result = yield* attempt(() => diff(schemas, current, options));
-
-		return { ...result, hasChanges: result.up.length > 0 };
+		return yield* planAgainst(current, schemas, options, snapshot);
 	});
 
-/** {@link migrate}, sending through `send`. */
+const planAgainst = (
+	current: CurrentSchema,
+	schemas: (DefinableSchema | DatabaseEntity)[],
+	options: DiffOptions,
+	snapshot: HistorySnapshot,
+) =>
+	Effect.map(
+		attempt(() => diff(schemas, current, options)),
+		(result) => ({
+			...result,
+			hasChanges: result.up.length > 0,
+			history: {
+				revision: snapshot.revision,
+				count: snapshot.count,
+				headId: snapshot.head === null ? null : String(snapshot.head.id),
+			},
+		}),
+	);
+
+const changed = () =>
+	migratorOrmError(
+		"Migration preview changed. Inspect the database and plan again.",
+	);
+
+function matchesPlan(pending: MigrationPlan, expected: MigrationPlan) {
+	return (
+		pending.history.revision === expected.history?.revision &&
+		pending.history.count === expected.history.count &&
+		pending.history.headId === expected.history.headId &&
+		JSON.stringify([pending.up, pending.down]) ===
+			JSON.stringify([expected.up, expected.down])
+	);
+}
+
+function matchesEntry(actual: AppliedMigration, expected: AppliedMigration) {
+	const fields = (entry: AppliedMigration) => [
+		String(entry.id),
+		entry.appliedAt,
+		entry.up,
+		entry.down,
+		entry.checksum,
+		entry.ordinal,
+		entry.historyChecksum,
+	];
+	return JSON.stringify(fields(actual)) === JSON.stringify(fields(expected));
+}
+
+/** {@link migrate}, sending through `send`. Capture the revision before reading the schema. */
 export const migrateWith = (
 	send: Send,
 	schemas: (DefinableSchema | DatabaseEntity)[],
 	options: DiffOptions = {},
+	expected?: MigrationPlan,
+	version?: Effect.Effect<string | undefined, CallFailure>,
 ): Effect.Effect<AppliedMigration | null, MigrateFailure> =>
 	Effect.gen(function* () {
-		const pending = yield* planWith(send, schemas, options);
+		const { snapshot, entries } = yield* historyWith(send);
+		if (!entries.every(validForwardChecksum))
+			return yield* Effect.fail(
+				migratorOrmError(
+					"Migration history has been modified since it was applied. Reconcile it before continuing.",
+				),
+			);
+		const current = yield* introspectWith(send);
+		const pending = yield* planAgainst(current, schemas, options, snapshot);
+		if (expected && !matchesPlan(pending, expected))
+			return yield* Effect.fail(changed());
 		if (!pending.hasChanges) return null;
-
-		yield* ensureMigrationsTable(send);
-		yield* send(pending.up.join("\n"));
-
-		return yield* record(send, pending);
+		const empty = yield* checkSearch(
+			send,
+			pending.up,
+			pending.down,
+			version,
+			current,
+		);
+		if (snapshot.revision === null && snapshot.count === 0)
+			yield* ensureMigrationsTable(send);
+		const ordinal = (snapshot.head?.ordinal ?? 0) + 1;
+		if (!Number.isSafeInteger(ordinal))
+			return yield* Effect.fail(invalidOrder());
+		const now = yield* Clock.currentTimeMillis;
+		const entry = {
+			ordinal,
+			appliedAt: new Date(now).toISOString(),
+			up: pending.display,
+			down: pending.down,
+			checksum: checksum(pending.display),
+		};
+		return yield* applyHistory(
+			send,
+			snapshot,
+			{ ...entry, historyChecksum: historyChecksum(entry) },
+			pending.up,
+			empty,
+		);
 	});
+
+/** Older clients recorded only a wall-clock timestamp. */
+export const checkOrder = (history: readonly AppliedMigration[]) =>
+	history.length > 1 && history.at(-1)?.ordinal === undefined
+		? Effect.fail(invalidOrder())
+		: Effect.void;
 
 /** {@link rollback}, sending through `send`. */
 export const rollbackWith = (
 	send: Send,
+	expected?: AppliedMigration,
+	version?: Effect.Effect<string | undefined, CallFailure>,
 ): Effect.Effect<AppliedMigration | null, RollbackFailure> =>
 	Effect.gen(function* () {
-		const history = yield* appliedWith(send);
-		const last = history.at(-1);
+		const { entries, snapshot } = yield* historyWith(send);
+		const last = snapshot.head;
+		if (expected && (!last || !matchesEntry(last, expected)))
+			return yield* Effect.fail(changed());
 		if (!last) return null;
-
+		yield* checkOrder(entries);
 		yield* rollbackable(last);
-
-		if (last.down.length) yield* send(last.down.join("\n"));
-		yield* send(`DELETE ${MIGRATIONS_TABLE} WHERE id = $id;`, { id: last.id });
-
-		return last;
+		const empty = yield* checkSearch(send, last.down, [], version);
+		return yield* undoHistory(send, { ...snapshot, head: last }, empty);
 	});
 
 /** {@link applied}, sending through `send`. */
 export const appliedWith = (
 	send: Send,
 ): Effect.Effect<AppliedMigration[], MigrateFailure> =>
-	Effect.gen(function* () {
-		yield* ensureMigrationsTable(send);
+	Effect.map(historyWith(send), ({ entries }) => entries);
 
+const historyWith = (send: Send) =>
+	Effect.gen(function* () {
 		const [rows] = yield* send(
 			`SELECT * FROM ${MIGRATIONS_TABLE} ORDER BY ordinal ASC, appliedAt ASC;`,
+		).pipe(
+			Effect.catchTag("SurrealNotFoundError", (error) =>
+				error.details?.kind === "Table" &&
+				error.details.details.name === MIGRATIONS_TABLE
+					? Effect.succeed([[]])
+					: Effect.fail(error),
+			),
 		);
-
-		return rows === undefined || rows === null
-			? []
-			: yield* appliedMigrations(rows);
+		return yield* appliedMigrations(rows ?? []);
 	});
 
 /**
@@ -187,43 +313,15 @@ export function checksum(statements: string[]): string {
 const ensureMigrationsTable = (send: Send) =>
 	send(`DEFINE TABLE IF NOT EXISTS ${MIGRATIONS_TABLE} SCHEMALESS;`);
 
-/** Write a migration into the history. */
-const record = (
-	send: Send,
-	pending: MigrationPlan,
-): Effect.Effect<AppliedMigration, MigrateFailure> =>
-	Effect.gen(function* () {
-		const now = yield* Clock.currentTimeMillis;
-		const migration: Omit<AppliedMigration, "id"> = {
-			appliedAt: new Date(now).toISOString(),
-			// What is recorded is what can be shown, so the history never holds a
-			// key, and the checksum is over that text, which a rollback can recompute.
-			up: pending.display,
-			down: pending.down,
-			checksum: checksum(pending.display),
-		};
-
-		// Server-generated ids are random. Two writes can share a millisecond
-		// or the clock can move backwards. Allocate the next position in the
-		// same statement, after legacy entries that have no ordinal.
-		const [created] = yield* send(
-			`CREATE ${MIGRATIONS_TABLE} SET
-				appliedAt = $migration.appliedAt, up = $migration.up,
-				down = $migration.down, checksum = $migration.checksum,
-				ordinal = ((SELECT VALUE ordinal FROM ${MIGRATIONS_TABLE} ORDER BY ordinal DESC LIMIT 1)[0] ?? 0) + 1;`,
-			{ migration },
-		);
-
-		const [record] = yield* appliedMigrations(created);
-		if (!record) {
-			return yield* Effect.fail(
-				migratorOrmError(
-					`Recording the migration in ${MIGRATIONS_TABLE} gave no record`,
-				),
-			);
-		}
-		return record;
-	});
+/** Detect accidental edits to the inverse and ordering as well as the forward text.
+ * The existing `checksum(up)` remains usable on both formats. */
+export function historyChecksum(
+	entry: Pick<AppliedMigration, "appliedAt" | "up" | "down" | "ordinal">,
+): string {
+	return checksum([
+		JSON.stringify([entry.ordinal, entry.appliedAt, entry.up, entry.down]),
+	]);
+}
 
 /**
  * Throw if a recorded migration cannot be rolled back as it stands.
@@ -286,67 +384,124 @@ function refusal(
 const isStrings = (value: unknown): value is string[] =>
 	Array.isArray(value) && value.every((item) => typeof item === "string");
 
-/**
- * Read the rows of the migrations table, refusing one that is not a recorded
- * migration rather than handing on a wrong shape.
- */
+const invalidOrder = () =>
+	migratorOrmError(
+		`Cannot determine migration order. Inspect ${MIGRATIONS_TABLE} and reconcile the history with a verified backup before rollback.`,
+	);
+
+function markerId(id: unknown) {
+	return id instanceof RecordId
+		? id.table.name === MIGRATIONS_TABLE && id.id === HISTORY_MARKER
+		: id === `${MIGRATIONS_TABLE}:${HISTORY_MARKER}`;
+}
+
+type History = { entries: AppliedMigration[]; snapshot: HistorySnapshot };
+
+function historyRevision(
+	row: Record<string, unknown>,
+	count: number,
+	revision: string | null,
+): Effect.Effect<string, MigratorOrmError> {
+	if (
+		revision !== null ||
+		Object.keys(row).length !== 3 ||
+		typeof row.revision !== "string" ||
+		row.revision.length === 0 ||
+		row.count !== count
+	)
+		return Effect.fail(invalidOrder());
+	return Effect.succeed(row.revision);
+}
+
+function follows(
+	previous: AppliedMigration | undefined,
+	entry: AppliedMigration,
+): boolean {
+	if (entry.ordinal !== undefined)
+		return entry.ordinal === (previous?.ordinal ?? 0) + 1;
+	return (
+		previous === undefined ||
+		(previous.ordinal === undefined && previous.appliedAt < entry.appliedAt)
+	);
+}
+
+/** A revision marks every atomic change. Its count catches a later legacy writer. */
 const appliedMigrations = (
 	rows: unknown,
-): Effect.Effect<AppliedMigration[], MigratorOrmError> =>
-	Effect.suspend(() => {
-		if (!Array.isArray(rows)) {
-			return Effect.fail(
+): Effect.Effect<History, MigratorOrmError> =>
+	Effect.gen(function* () {
+		if (!Array.isArray(rows))
+			return yield* Effect.fail(
 				migratorOrmError(
 					`Expected the rows of ${MIGRATIONS_TABLE}, got ${typeof rows}`,
 				),
 			);
-		}
-		const read: AppliedMigration[] = [];
-		let previous = 0;
+		const entries: AppliedMigration[] = [];
+		let revision: string | null = null;
 		for (const [index, row] of rows.entries()) {
-			const { id, appliedAt, up, down, checksum, ordinal } = (row ??
-				{}) as Record<string, unknown>;
-			if (
-				!(id instanceof RecordId || typeof id === "string") ||
-				typeof appliedAt !== "string" ||
-				!isStrings(up) ||
-				!isStrings(down) ||
-				typeof checksum !== "string"
-			) {
-				return Effect.fail(
-					migratorOrmError(
-						`Row ${index} of ${MIGRATIONS_TABLE} is not a recorded migration`,
-					),
-				);
+			if (Predicate.isObject(row) && markerId(row.id)) {
+				revision = yield* historyRevision(row, rows.length - 1, revision);
+				continue;
 			}
-			const position = nextPosition(
-				ordinal,
-				previous,
-				read.at(-1)?.appliedAt === appliedAt,
-			);
-			if (position === undefined)
-				return Effect.fail(
-					migratorOrmError(
-						`Cannot determine migration order. Inspect ${MIGRATIONS_TABLE} and reconcile the history before rollback.`,
-					),
-				);
-			previous = position;
-			read.push({ id, appliedAt, up, down, checksum });
+			const item = yield* migrationRow(row, index);
+			if (!follows(entries.at(-1), item))
+				return yield* Effect.fail(invalidOrder());
+			entries.push(item);
 		}
-		return Effect.succeed(read);
+		const head = entries.at(-1) ?? null;
+		if (revision === null && head?.ordinal !== undefined)
+			return yield* Effect.fail(invalidOrder());
+		return { entries, snapshot: { head, count: entries.length, revision } };
 	});
 
-// Legacy rows precede numbered rows and use position zero. Never guess
-// between tied legacy times or duplicate ordinals using a random record id.
-function nextPosition(
-	ordinal: unknown,
-	previous: number,
-	sameTime: boolean,
-): number | undefined {
-	if (ordinal === undefined) return previous === 0 && !sameTime ? 0 : undefined;
-	return typeof ordinal === "number" &&
-		Number.isSafeInteger(ordinal) &&
-		ordinal > previous
-		? ordinal
-		: undefined;
+function validForwardChecksum(entry: AppliedMigration): boolean {
+	return checksum(entry.up) === entry.checksum;
+}
+
+function migrationRow(
+	value: unknown,
+	index: number,
+): Effect.Effect<AppliedMigration, MigratorOrmError> {
+	const invalid = () =>
+		Effect.fail(
+			migratorOrmError(
+				`Row ${index} of ${MIGRATIONS_TABLE} is not a recorded migration`,
+			),
+		);
+	if (!Predicate.isObject(value)) return invalid();
+	const {
+		id,
+		appliedAt,
+		up,
+		down,
+		checksum,
+		ordinal,
+		historyChecksum: digest,
+	} = value;
+	if (
+		!(id instanceof RecordId || typeof id === "string") ||
+		typeof appliedAt !== "string" ||
+		!isStrings(up) ||
+		!isStrings(down) ||
+		typeof checksum !== "string"
+	)
+		return invalid();
+	const entry = { id, appliedAt, up, down, checksum };
+	if (ordinal === undefined && digest === undefined)
+		return Effect.succeed(entry);
+	if (
+		typeof ordinal !== "number" ||
+		!Number.isSafeInteger(ordinal) ||
+		ordinal < 1 ||
+		typeof digest !== "string"
+	)
+		return Effect.fail(invalidOrder());
+	const numbered = { ...entry, ordinal, historyChecksum: digest };
+	if (historyChecksum(numbered) !== digest || !validForwardChecksum(numbered))
+		return Effect.fail(
+			migratorOrmError(
+				`Migration ${id} has been modified since it was applied. Verify the history before continuing.`,
+			),
+		);
+	return Effect.succeed(numbered);
 }

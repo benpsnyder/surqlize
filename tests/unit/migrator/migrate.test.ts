@@ -1,9 +1,11 @@
 import { describe, expect, test } from "bun:test";
+import { RecordId } from "surrealdb";
 import { type SurrealConnection, t, table } from "../../../src";
 import {
 	type AppliedMigration,
 	applied,
 	checksum,
+	historyChecksum,
 	migrate,
 	plan,
 	rollback,
@@ -35,16 +37,20 @@ function session(replies: Record<string, unknown> = {}) {
 		) => {
 			calls.push({ sql, bindings: options?.bindings });
 
+			if (sql.startsWith("BEGIN TRANSACTION;")) {
+				const box = options?.bindings;
+				const written = box?.migration;
+				return [
+					written && typeof written === "object"
+						? { id: new RecordId("_migrations", "new"), ...written }
+						: box?.head,
+					undefined,
+				];
+			}
 			for (const [match, reply] of Object.entries(replies)) {
 				if (sql.includes(match)) return reply;
 			}
-
-			// CREATE answers the records it made, as the server does
-			if (sql.startsWith("CREATE")) {
-				const migration = options?.bindings?.migration as object;
-				return [[{ id: "surqlize_migrations:new", ...migration }]];
-			}
-
+			if (sql.startsWith("SELECT * FROM")) return [[]];
 			// INFO FOR DB and INFO FOR TABLE both come back as a single result
 			return [{}];
 		},
@@ -55,7 +61,17 @@ function session(replies: Record<string, unknown> = {}) {
 
 /** A migrations table holding `history`. */
 function withHistory(history: AppliedMigration[]) {
-	return session({ "SELECT * FROM": [history] });
+	const rows = history.some((entry) => entry.ordinal !== undefined)
+		? [
+				...history,
+				{
+					id: new RecordId("_migrations", "__surqlize_head"),
+					count: history.length,
+					revision: "test",
+				},
+			]
+		: history;
+	return session({ "SELECT * FROM": [rows] });
 }
 
 /** One recorded migration, with a valid checksum unless told otherwise. */
@@ -65,7 +81,7 @@ function migration(
 	const up = overrides.up ?? ["DEFINE TABLE a TYPE NORMAL SCHEMAFULL;"];
 
 	return {
-		id: "surqlize_migrations:one",
+		id: new RecordId("_migrations", "one"),
 		appliedAt: "2026-01-01T00:00:00.000Z",
 		up,
 		down: ["REMOVE TABLE a;"],
@@ -117,7 +133,7 @@ describe("migrate", () => {
 		await migrate(surreal, [user]);
 
 		const ensure = sql().findIndex((s) => s.includes("IF NOT EXISTS"));
-		const apply = sql().findIndex((s) => s.startsWith("DEFINE TABLE user"));
+		const apply = sql().findIndex((s) => s.includes("DEFINE TABLE user"));
 
 		expect(ensure).toBeGreaterThanOrEqual(0);
 		expect(ensure).toBeLessThan(apply);
@@ -130,14 +146,22 @@ describe("migrate", () => {
 
 		await migrate(surreal, [user]);
 
-		expect(sql()).toContain(pending.up.join("\n"));
+		const writes = sql().filter((text) =>
+			text.includes("CREATE ONLY _migrations"),
+		);
+		expect(writes).toHaveLength(1);
+		expect(writes[0]).toStartWith("BEGIN TRANSACTION;");
+		expect(writes[0]).toContain(pending.up.join("\n"));
+		expect(writes[0]).toEndWith("COMMIT TRANSACTION;");
 	});
 
 	test("records what it ran, with a checksum over the up statements", async () => {
 		const { surreal, calls } = session();
 		await migrate(surreal, [user]);
 
-		const recorded = calls.find((c) => c.sql.startsWith("CREATE"));
+		const recorded = calls.find((c) =>
+			c.sql.includes("CREATE ONLY _migrations"),
+		);
 		const written = recorded?.bindings?.migration as AppliedMigration;
 
 		expect(written.up.length).toBeGreaterThan(0);
@@ -163,54 +187,124 @@ describe("migrate", () => {
 		});
 
 		expect(await migrate(surreal, [user])).toBeNull();
-		expect(sql().some((s) => s.startsWith("CREATE"))).toBe(false);
+		expect(sql().some((s) => s.includes("CREATE ONLY _migrations"))).toBe(
+			false,
+		);
 	});
 });
 
 describe("rollback", () => {
 	test("runs the down statements of the most recent migration", async () => {
-		const older = migration({ id: "m:1", down: ["REMOVE TABLE older;"] });
+		const older = migration({
+			id: new RecordId("_migrations", "first"),
+			down: ["REMOVE TABLE older;"],
+		});
 		const newer = migration({
-			id: "m:2",
+			id: new RecordId("_migrations", "second"),
 			appliedAt: "2026-01-01T00:00:00.001Z",
 			down: ["REMOVE TABLE newer;"],
 		});
-		const { surreal, sql } = withHistory([older, newer]);
+		const numbered = { ...newer, ordinal: 1 };
+		const { surreal, sql } = withHistory([
+			older,
+			{ ...numbered, historyChecksum: historyChecksum(numbered) },
+		]);
 
 		const undone = await rollback(surreal);
 
-		expect(undone?.id).toBe("m:2");
-		expect(sql()).toContain("REMOVE TABLE newer;");
-		expect(sql()).not.toContain("REMOVE TABLE older;");
+		expect(undone?.id).toEqual(newer.id);
+		expect(sql().join("\n")).toContain("REMOVE TABLE newer;");
+		expect(sql().join("\n")).not.toContain("REMOVE TABLE older;");
 	});
 
 	test("refuses ambiguous legacy timestamps and duplicate ordinals before undo", async () => {
-		for (const position of [{}, { ordinal: 1 }]) {
+		for (const ordinal of [undefined, 1]) {
+			const entry = migration({ ordinal });
+			const position =
+				ordinal === undefined
+					? {}
+					: { ordinal, historyChecksum: historyChecksum(entry) };
 			const { surreal, sql } = withHistory([
-				{ ...migration({ id: "m:1" }), ...position },
-				{ ...migration({ id: "m:2" }), ...position },
+				{
+					...migration({ id: new RecordId("_migrations", "first") }),
+					...position,
+				},
+				{
+					...migration({ id: new RecordId("_migrations", "second") }),
+					...position,
+				},
 			]);
 			await expect(rollback(surreal)).rejects.toThrow(
 				"Cannot determine migration order",
 			);
-			expect(sql().some((s) => /^(REMOVE|DELETE)/.test(s))).toBe(false);
+			expect(sql().some((s) => /(REMOVE |DELETE ONLY)/.test(s))).toBe(false);
 		}
 	});
 
+	test("legacy time alone cannot authorize destructive rollback", async () => {
+		const { surreal, sql } = withHistory([
+			migration(),
+			migration({
+				id: new RecordId("_migrations", "later"),
+				appliedAt: "2026-01-02T00:00:00.000Z",
+			}),
+		]);
+		expect(await applied(surreal)).toHaveLength(2);
+		await expect(rollback(surreal)).rejects.toThrow(
+			"Cannot determine migration order",
+		);
+		expect(sql().some((query) => query.startsWith("BEGIN"))).toBe(false);
+	});
+
+	test("refuses changes to the inverse, position or time before sending DDL", async () => {
+		const original = migration({ ordinal: 1 });
+		const history = { ...original, historyChecksum: historyChecksum(original) };
+		for (const edit of [
+			{ down: [] },
+			{ ordinal: 2 },
+			{ appliedAt: "2027-02-03T00:00:00.000Z" },
+		]) {
+			const { surreal, sql } = withHistory([{ ...history, ...edit }]);
+			await expect(rollback(surreal)).rejects.toThrow(
+				"modified since it was applied",
+			);
+			await expect(migrate(surreal, [user])).rejects.toThrow(
+				"modified since it was applied",
+			);
+			expect(sql().some((query) => query.startsWith("BEGIN"))).toBe(false);
+		}
+	});
+
+	test("changing a plan or rollback target invalidates the preview", async () => {
+		const { surreal, sql } = withHistory([migration()]);
+		const preview = await plan(surreal, [user]);
+		await expect(
+			migrate(surreal, [table("other", { i: t.int() })], {}, preview),
+		).rejects.toThrow("preview changed");
+		await expect(rollback(surreal, migration({ down: [] }))).rejects.toThrow(
+			"preview changed",
+		);
+		expect(sql().some((query) => query.startsWith("BEGIN"))).toBe(false);
+	});
+
 	test("deletes the record it reversed", async () => {
-		const { surreal, calls } = withHistory([migration({ id: "m:1" })]);
+		const { surreal, calls } = withHistory([
+			migration({ id: new RecordId("_migrations", "first") }),
+		]);
 		await rollback(surreal);
 
-		const deletion = calls.find((c) => c.sql.startsWith("DELETE"));
+		const deletion = calls.find((c) => c.sql.includes("DELETE ONLY $target"));
 
-		expect(deletion?.bindings).toEqual({ id: "m:1" });
+		expect(deletion?.bindings?.target).toEqual(
+			new RecordId("_migrations", "first"),
+		);
 	});
 
 	test("returns null when there is no history", async () => {
 		const { surreal, sql } = withHistory([]);
 
 		expect(await rollback(surreal)).toBeNull();
-		expect(sql().some((s) => s.startsWith("DELETE"))).toBe(false);
+		expect(sql().some((s) => s.includes("DELETE ONLY"))).toBe(false);
 	});
 
 	test("refuses a migration whose record has been edited", async () => {
@@ -228,8 +322,8 @@ describe("rollback", () => {
 
 		await rollback(surreal).catch(() => null);
 
-		expect(sql().some((s) => s.startsWith("REMOVE"))).toBe(false);
-		expect(sql().some((s) => s.startsWith("DELETE"))).toBe(false);
+		expect(sql().some((s) => s.includes("REMOVE "))).toBe(false);
+		expect(sql().some((s) => s.includes("DELETE ONLY"))).toBe(false);
 	});
 
 	test("still clears the record when a migration had nothing to undo", async () => {
@@ -237,7 +331,7 @@ describe("rollback", () => {
 
 		await rollback(surreal);
 
-		expect(calls.some((c) => c.sql.startsWith("DELETE"))).toBe(true);
+		expect(calls.some((c) => c.sql.includes("DELETE ONLY $target"))).toBe(true);
 	});
 });
 
@@ -260,10 +354,12 @@ describe("Access methods and their signing keys", () => {
 		const { surreal, calls } = session();
 		await migrate(surreal, [keyed]);
 
-		const executed = calls.find((c) => c.sql.startsWith("DEFINE ACCESS jw"));
+		const executed = calls.find((c) => c.sql.includes("DEFINE ACCESS jw"));
 		expect(executed?.sql).toContain(KEY);
 
-		const recorded = calls.find((c) => c.sql.startsWith("CREATE"));
+		const recorded = calls.find((c) =>
+			c.sql.includes("CREATE ONLY _migrations"),
+		);
 		expect(JSON.stringify(recorded?.bindings)).not.toContain(KEY);
 	});
 
@@ -271,14 +367,19 @@ describe("Access methods and their signing keys", () => {
 		const { surreal, calls } = session();
 		await migrate(surreal, [keyed]);
 
-		const recorded = calls.find((c) => c.sql.startsWith("CREATE"));
+		const recorded = calls.find((c) =>
+			c.sql.includes("CREATE ONLY _migrations"),
+		);
 		const written = recorded?.bindings?.migration as AppliedMigration;
 
 		expect(written.up.join("\n")).toContain("DEFINE ACCESS jw");
 		expect(written.checksum).toBe(checksum(written.up));
 
 		const { surreal: later } = withHistory([
-			{ ...written, id: "m:1" } as AppliedMigration,
+			{
+				...written,
+				id: new RecordId("_migrations", "first"),
+			} as AppliedMigration,
 		]);
 		await expect(rollback(later)).resolves.toBeDefined();
 	});
@@ -295,15 +396,20 @@ describe("Access methods and their signing keys", () => {
 		const { surreal, calls } = holding();
 		await migrate(surreal, [bearer], { removeMissing: true });
 
-		const recorded = calls.find((c) => c.sql.startsWith("CREATE"));
+		const recorded = calls.find((c) =>
+			c.sql.includes("CREATE ONLY _migrations"),
+		);
 		const written = recorded?.bindings?.migration as AppliedMigration;
 		const { surreal: later, sql } = withHistory([
-			{ ...written, id: "m:1" } as AppliedMigration,
+			{
+				...written,
+				id: new RecordId("_migrations", "first"),
+			} as AppliedMigration,
 		]);
 
 		await expect(rollback(later)).rejects.toThrow(/jw/);
-		expect(sql().some((s) => s.startsWith("DEFINE ACCESS"))).toBe(false);
-		expect(sql().some((s) => s.startsWith("DELETE"))).toBe(false);
+		expect(sql().some((s) => s.includes("DEFINE ACCESS"))).toBe(false);
+		expect(sql().some((s) => s.includes("DELETE ONLY"))).toBe(false);
 	});
 
 	test("refuses a migration written before the fix, whatever its age", async () => {
@@ -320,8 +426,8 @@ describe("Access methods and their signing keys", () => {
 		const { surreal, sql } = withHistory([old]);
 
 		await expect(rollback(surreal)).rejects.toThrow(/jw/);
-		expect(sql().some((s) => s.startsWith("DEFINE ACCESS"))).toBe(false);
-		expect(sql().some((s) => s.startsWith("DELETE"))).toBe(false);
+		expect(sql().some((s) => s.includes("DEFINE ACCESS"))).toBe(false);
+		expect(sql().some((s) => s.includes("DELETE ONLY"))).toBe(false);
 	});
 
 	test("names an access whose escaped name holds a space in full", async () => {
@@ -346,7 +452,7 @@ describe("Access methods and their signing keys", () => {
 
 		await rollback(surreal);
 
-		expect(sql()).toContain("REMOVE ACCESS jw ON DATABASE;");
+		expect(sql().join("\n")).toContain("REMOVE ACCESS jw ON DATABASE;");
 	});
 
 	test("rolls back the removal of an access that hides nothing", async () => {
@@ -357,10 +463,15 @@ describe("Access methods and their signing keys", () => {
 		});
 		await migrate(surreal, [bearer], { removeMissing: true });
 
-		const recorded = calls.find((c) => c.sql.startsWith("CREATE"));
+		const recorded = calls.find((c) =>
+			c.sql.includes("CREATE ONLY _migrations"),
+		);
 		const written = recorded?.bindings?.migration as AppliedMigration;
 		const { surreal: later, sql } = withHistory([
-			{ ...written, id: "m:1" } as AppliedMigration,
+			{
+				...written,
+				id: new RecordId("_migrations", "first"),
+			} as AppliedMigration,
 		]);
 
 		await rollback(later);
@@ -371,7 +482,9 @@ describe("Access methods and their signing keys", () => {
 
 describe("applied", () => {
 	test("returns the history oldest first", async () => {
-		const { surreal, sql } = withHistory([migration({ id: "m:1" })]);
+		const { surreal, sql } = withHistory([
+			migration({ id: new RecordId("_migrations", "first") }),
+		]);
 
 		expect(await applied(surreal)).toHaveLength(1);
 		expect(
