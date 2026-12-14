@@ -1,6 +1,13 @@
 import { Deferred, Effect, Exit, type Stream, SubscriptionRef } from "effect";
 import { decode, encode } from "./codec";
+import type { OutboxStorage } from "./outbox-storage";
 import { setNow } from "./state";
+
+export {
+	indexedDbStorage,
+	memoryStorage,
+	type OutboxStorage,
+} from "./outbox-storage";
 
 /** One write waiting to be sent. */
 export type OutboxOp = {
@@ -11,95 +18,6 @@ export type OutboxOp = {
 	/** The fields to write; none for a delete. */
 	data?: Record<string, unknown>;
 };
-
-/** Where pending writes are kept, so that they survive a reload. */
-export interface OutboxStorage {
-	/** Every stored write, in any order. */
-	load(): Promise<ReadonlyArray<{ seq: number; payload: string }>>;
-	/** Store a write, or replace the one with this `seq`. */
-	put(seq: number, payload: string): Promise<void>;
-	remove(seq: number): Promise<void>;
-}
-
-/** Pending writes kept in memory only: lost with the page, but works everywhere. */
-export function memoryStorage(): OutboxStorage {
-	const entries = new Map<number, string>();
-	return {
-		load: () =>
-			Promise.resolve([...entries].map(([seq, payload]) => ({ seq, payload }))),
-		put: (seq, payload) => {
-			entries.set(seq, payload);
-			return Promise.resolve();
-		},
-		remove: (seq) => {
-			entries.delete(seq);
-			return Promise.resolve();
-		},
-	};
-}
-
-/**
- * Pending writes kept in IndexedDB, so they are still there after a reload and
- * are sent when the store next starts. Needs a browser (or a runtime with an
- * `indexedDB` global).
- */
-export function indexedDbStorage(name = "surqlize-outbox"): OutboxStorage {
-	const STORE = "ops";
-
-	/** The result of an IndexedDB request, once it has one. */
-	const result = <R>(request: () => IDBRequest<R>): Effect.Effect<R, unknown> =>
-		Effect.callback<R, unknown>((resume) => {
-			const sent = request();
-			sent.onsuccess = () => resume(Effect.succeed(sent.result));
-			sent.onerror = () => resume(Effect.fail(sent.error));
-		});
-
-	// The database is opened once, by the first call that needs it.
-	const open = Effect.runSync(
-		Effect.cached(
-			result(() => {
-				const request = indexedDB.open(name, 1);
-				request.onupgradeneeded = () => request.result.createObjectStore(STORE);
-				return request;
-			}),
-		),
-	);
-
-	const run = <R>(
-		mode: IDBTransactionMode,
-		work: (store: IDBObjectStore) => IDBRequest<R>,
-	): Effect.Effect<R, unknown> =>
-		Effect.flatMap(open, (db) =>
-			result(() => work(db.transaction(STORE, mode).objectStore(STORE))),
-		);
-
-	const load = Effect.flatMap(open, (db) =>
-		Effect.callback<{ seq: number; payload: string }[], unknown>((resume) => {
-			const out: { seq: number; payload: string }[] = [];
-			const request = db
-				.transaction(STORE, "readonly")
-				.objectStore(STORE)
-				.openCursor();
-			request.onsuccess = () => {
-				const cursor = request.result;
-				if (!cursor) return resume(Effect.succeed(out));
-				out.push({ seq: Number(cursor.key), payload: String(cursor.value) });
-				cursor.continue();
-			};
-			request.onerror = () => resume(Effect.fail(request.error));
-		}),
-	);
-
-	return {
-		load: () => Effect.runPromise(load),
-		put: (seq, payload) =>
-			Effect.runPromise(
-				Effect.asVoid(run("readwrite", (s) => s.put(payload, seq))),
-			),
-		remove: (seq) =>
-			Effect.runPromise(Effect.asVoid(run("readwrite", (s) => s.delete(seq)))),
-	};
-}
 
 /** `storage`'s Promise, as an Effect that fails with what it rejects with. */
 const stored = <A>(call: () => Promise<A>): Effect.Effect<A, unknown> =>

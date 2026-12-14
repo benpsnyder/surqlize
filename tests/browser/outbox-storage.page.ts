@@ -1,0 +1,133 @@
+import { indexedDbStorage } from "../../src/store/outbox";
+
+function check(ok: boolean, message: string) {
+	if (!ok) throw new Error(message);
+}
+
+// Capture success on the real request before the transaction's final event.
+// An explicit abort at this point must roll back a write that succeeded.
+async function afterSuccess(operation: () => Promise<unknown>, abort: boolean) {
+	const original = IDBDatabase.prototype.transaction;
+	const events: string[] = [];
+	IDBDatabase.prototype.transaction = function (...args) {
+		const tx = original.apply(this, args);
+		tx.addEventListener("complete", () => events.push("complete"));
+		tx.addEventListener("abort", () => events.push("abort"));
+		tx.addEventListener(
+			"success",
+			(event) => {
+				if (!(event.target instanceof IDBRequest)) return;
+				const result: unknown = event.target.result;
+				if (
+					result instanceof IDBCursor ||
+					(result === null && tx.mode === "readwrite")
+				)
+					return;
+				events.push("success");
+				if (abort) tx.abort();
+			},
+			true,
+		);
+		return tx;
+	};
+	try {
+		await operation().then(
+			() => events.push("resolved"),
+			(error: unknown) => {
+				check(
+					error instanceof DOMException && error.name === "AbortError",
+					"Unexpected transaction error",
+				);
+				events.push("rejected");
+			},
+		);
+		const expected = abort
+			? "success,abort,rejected"
+			: "success,complete,resolved";
+		check(
+			events.join() === expected,
+			`Expected ${expected}, saw ${events.join()}`,
+		);
+	} finally {
+		IDBDatabase.prototype.transaction = original;
+	}
+}
+
+// A prior release stored the encoded string under its number in version one.
+function seed(name: string) {
+	return new Promise<void>((resolve, reject) => {
+		const request = indexedDB.open(name, 1);
+		request.onupgradeneeded = () => {
+			request.result.createObjectStore("ops").put("old", 1);
+		};
+		request.onsuccess = () => {
+			request.result.close();
+			resolve();
+		};
+		request.onerror = () => reject(request.error);
+	});
+}
+
+async function verify() {
+	const name = "outbox-fixture";
+	await seed(name);
+	const first = indexedDbStorage(name);
+	const second = indexedDbStorage(name);
+	check((await first.load())[0]?.payload === "old", "Lost version-one row");
+	await afterSuccess(() => first.put(1, "uncommitted"), true);
+	await afterSuccess(() => first.remove(1), true);
+	await afterSuccess(() => first.load(), true);
+	const left = first.compareAndSwap;
+	const right = second.compareAndSwap;
+	if (!left || !right) throw new Error("IndexedDB lacks compareAndSwap");
+	await afterSuccess(() => left(2, undefined, "aborted"), true);
+	await afterSuccess(() => left(1, "old", "aborted"), true);
+	await afterSuccess(() => left(1, "old", undefined), true);
+	const snapshot = await second.load();
+	check(
+		snapshot.length === 1 && snapshot[0]?.payload === "old",
+		"Aborted changes became visible",
+	);
+	await afterSuccess(() => left(1, "old", "committed"), false);
+	check(
+		(await second.load())[0]?.payload === "committed",
+		"Missing committed replacement",
+	);
+	await afterSuccess(() => first.put(1, "replaced"), false);
+	await afterSuccess(() => first.load(), false);
+	check(
+		(await second.load())[0]?.payload === "replaced",
+		"Direct put did not replace the old value",
+	);
+	await afterSuccess(() => first.remove(1), false);
+	await first.remove(1);
+	check(!(await left(1, "replaced", "stale")), "Removed item came back");
+	const inserted = await Promise.all([
+		left(1, undefined, ""),
+		right(1, undefined, "second"),
+	]);
+	check(inserted[0] !== inserted[1], "Two writers claimed the same key");
+	const winner = inserted[0] ? "" : "second";
+	check((await first.load())[0]?.payload === winner, "Incorrect insert winner");
+	const [replaced, removed] = await Promise.all([
+		left(1, winner, "new"),
+		right(1, winner, undefined),
+	]);
+	check(replaced !== removed, "Two writers changed the same value");
+	check(!(await left(1, winner, "stale")), "Stale replacement succeeded");
+	check(!(await right(1, winner, undefined)), "Stale removal succeeded");
+	const reopened = await indexedDbStorage(name).load();
+	check(
+		replaced
+			? reopened.length === 1 && reopened[0]?.payload === "new"
+			: reopened.length === 0,
+		"Wrong state on reopen",
+	);
+	check(snapshot[0]?.payload === "old", "A prior snapshot changed");
+}
+
+const result = await verify().then(
+	() => "passed",
+	(error: unknown) => String(error),
+);
+await fetch("/result", { method: "POST", body: result });
