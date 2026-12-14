@@ -16,6 +16,7 @@ import {
 	t,
 	table,
 } from "../../../src";
+import type { Orm } from "../../../src/schema/orm";
 import type { ConnectionEvents } from "../../../src/store";
 import { encode } from "../../../src/store/codec";
 
@@ -242,9 +243,9 @@ describe("Store.dispose", () => {
 
 	test("stops retrying a write that cannot be sent", async () => {
 		const { db, state } = fakeDb();
-		const store = createStore(db, { retry: { minMs: 5, maxMs: 5 } });
+		const store = createStore<Orm>(db, { retry: { minMs: 5, maxMs: 5 } });
 		void store
-			.table("doc" as never)
+			.table("doc")
 			.create({} as never)
 			.committed.catch(() => {});
 		await tick(40);
@@ -275,8 +276,8 @@ const conflict = () =>
 
 describe("Store write failures", () => {
 	const write = (db: never) =>
-		createStore(db, { retry: { minMs: 5, maxMs: 5 } })
-			.table("doc" as never)
+		createStore<Orm>(db, { retry: { minMs: 5, maxMs: 5 } })
+			.table("doc")
 			.update("x", {} as never) as { committed: Promise<unknown> };
 
 	test("a retryable conflict is not a refusal: the write is sent again", async () => {

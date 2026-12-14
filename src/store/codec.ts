@@ -1,9 +1,9 @@
-import { Duration, RecordId, Uuid } from "surrealdb";
+import { DateTime, Duration, RecordId, Uuid } from "surrealdb";
 
 const TAG = "$t";
 
 /**
- * Turn a value into a string that keeps what JSON loses: dates, record ids,
+ * Turn a value into a string that keeps what JSON loses: dates, SDK DateTimes, record ids,
  * uuids, durations and bigints. Used to store pending writes, which may outlive
  * the page that made them.
  *
@@ -48,6 +48,8 @@ function toJson(value: unknown, path: string): unknown {
 function valueToJson(value: unknown, path: string): unknown {
 	if (typeof value === "bigint")
 		return { [TAG]: "bigint", v: value.toString() };
+	if (value instanceof DateTime)
+		return { [TAG]: "datetime", v: value.toISOString() };
 	if (value instanceof Date) return { [TAG]: "date", v: value.toISOString() };
 	if (value instanceof RecordId) {
 		return {
@@ -83,6 +85,14 @@ function fromJson(value: unknown): unknown {
 			return Number(object.v);
 		case "bigint":
 			return BigInt(object.v as string);
+		case "datetime": {
+			if (typeof object.v !== "string" || Object.keys(object).length !== 2)
+				throw new TypeError("Invalid stored DateTime");
+			const value = new DateTime(object.v);
+			if (value.toISOString() !== object.v)
+				throw new TypeError("Invalid stored DateTime");
+			return value;
+		}
 		case "date":
 			return new Date(object.v as string);
 		case "rid":

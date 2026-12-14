@@ -98,16 +98,40 @@ function applyCreate<T>(
 	map.set(key, materializer ? materializer.create(data, op) : (data as T));
 }
 
-/** A copy of `row` with `data` merged over it, keeping what kind of object it is. */
-function patch<T>(row: T, data: Record<string, unknown>): T {
-	const copy = Object.assign(
-		Object.create(Object.getPrototypeOf(row)),
-		row,
-		data,
-	) as T;
-	// A model instance's copy queries through the same ORM.
-	if (typeof row === "object" && row !== null) {
-		copyModelContext(row, copy as object);
+function plain(value: unknown): value is Record<string, unknown> {
+	if (typeof value !== "object" || value === null) return false;
+	const prototype = Object.getPrototypeOf(value);
+	return prototype === Object.prototype || prototype === null;
+}
+
+/** MERGE updates object members. Collections and native values replace the old value. */
+export function mergeFields(
+	row: object,
+	data: Record<string, unknown>,
+): Record<string, unknown> {
+	const fields = new Map<string, unknown>(Object.entries(row));
+	for (const [key, value] of Object.entries(data)) {
+		if (value === undefined) {
+			fields.delete(key);
+			continue;
+		}
+		const before = fields.get(key);
+		fields.set(
+			key,
+			plain(value) ? mergeFields(plain(before) ? before : {}, value) : value,
+		);
 	}
+	return Object.fromEntries(fields);
+}
+
+/** Copy a row without mutating the server snapshot or the model's context. */
+function patch<T>(row: T, data: Record<string, unknown>): T {
+	if (typeof row !== "object" || row === null) return row;
+	const merged = mergeFields(row, data);
+	const copy = Object.create(
+		Object.getPrototypeOf(row),
+		Object.getOwnPropertyDescriptors(merged),
+	) as T & object;
+	copyModelContext(row, copy);
 	return copy;
 }
