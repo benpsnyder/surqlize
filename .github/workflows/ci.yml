@@ -24,7 +24,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: latest
+          bun-version: 1.4.5
 
       - name: Cache dependencies
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
@@ -35,7 +35,7 @@ jobs:
             ${{ runner.os }}-bun-
 
       - name: Install dependencies
-        run: bun install
+        run: bun ci
 
       - name: Run lint checks
         run: bun run qc
@@ -50,7 +50,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: latest
+          bun-version: 1.4.5
 
       - name: Cache dependencies
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
@@ -61,7 +61,7 @@ jobs:
             ${{ runner.os }}-bun-
 
       - name: Install dependencies
-        run: bun install
+        run: bun ci
 
       - name: Check generated SurrealKit fixtures
         run: |
@@ -91,7 +91,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: latest
+          bun-version: 1.4.5
 
       - name: Cache dependencies
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
@@ -102,7 +102,7 @@ jobs:
             ${{ runner.os }}-bun-
 
       - name: Install dependencies
-        run: bun install
+        run: bun ci
 
       - name: Run unit tests
         run: bun run test:unit
@@ -129,7 +129,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: latest
+          bun-version: 1.4.5
 
       - name: Cache dependencies
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
@@ -140,7 +140,7 @@ jobs:
             ${{ runner.os }}-bun-
 
       - name: Install dependencies
-        run: bun install
+        run: bun ci
 
       - name: Start SurrealDB
         uses: surrealdb/setup-surreal@7c103070ba4f544240cd287432ba70d6f50163a5 # v2.0.1
@@ -181,7 +181,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: latest
+          bun-version: 1.4.5
 
       - name: Cache dependencies
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
@@ -192,7 +192,7 @@ jobs:
             ${{ runner.os }}-bun-
 
       - name: Install dependencies
-        run: bun install
+        run: bun ci
 
       # The CLI suite runs the built `surqlize` command; its tests that need
       # a server are skipped on the engine.
@@ -213,7 +213,7 @@ jobs:
       matrix:
         # The `typescript` peer range of both surqlize and the `surrealdb` SDK.
         # Installing it unpinned would resolve to a release outside that range.
-        typescript: ["5", "6"]
+        typescript: ["5.9.3", "6.0.3", "7.0.2"]
     steps:
       - name: Checkout code
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
@@ -221,7 +221,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: latest
+          bun-version: 1.4.5
 
       - name: Setup Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -242,36 +242,34 @@ jobs:
             ${{ runner.os }}-bun-
 
       - name: Install dependencies
-        run: bun install
+        run: bun ci
 
       - name: Build package
         run: bun run build
 
       - name: Pack and install in isolated directory
         run: |
-          npm pack
-          mkdir -p /tmp/smoke-test
-          cp surqlize-*.tgz /tmp/smoke-test/
-          cd /tmp/smoke-test
+          bun scripts/pack-consumer.ts "$RUNNER_TEMP/smoke-test"
+          cd "$RUNNER_TEMP/smoke-test"
           npm init -y
-          npm install surqlize-*.tgz "$(node -p "require(process.env.GITHUB_WORKSPACE + '/package.json').devDependencies.surrealdb")" effect@4.2.1 typescript@${{ matrix.typescript }}
+          npm install --ignore-scripts ./surqlize.tgz "$(node -p "require(process.env.GITHUB_WORKSPACE + '/package.json').devDependencies.surrealdb")" effect@4.2.1 typescript@${{ matrix.typescript }}
 
       - name: Copy smoke test scripts
-        run: cp tests/smoke/* /tmp/smoke-test/
+        run: cp tests/smoke/* ${{ runner.temp }}/smoke-test/
 
       - name: Smoke test - TypeScript declarations
-        working-directory: /tmp/smoke-test
-        run: npx tsc --noEmit --skipLibCheck false --lib esnext,dom --module nodenext --moduleResolution nodenext type-check.mts
+        working-directory: ${{ runner.temp }}/smoke-test
+        run: ./node_modules/.bin/tsc --noEmit --skipLibCheck false --lib esnext,dom --module nodenext --moduleResolution nodenext type-check.mts
 
       - name: Smoke test - Node.js ESM
-        run: node /tmp/smoke-test/node-esm.mjs
+        run: node ${{ runner.temp }}/smoke-test/node-esm.mjs
 
       - name: Smoke test - Node.js CJS
-        run: node /tmp/smoke-test/node-cjs.cjs
+        run: node ${{ runner.temp }}/smoke-test/node-cjs.cjs
 
       - name: Smoke test - Bun
-        run: bun /tmp/smoke-test/bun-esm.ts
+        run: bun ${{ runner.temp }}/smoke-test/bun-esm.ts
 
       - name: Smoke test - Deno
-        working-directory: /tmp/smoke-test
+        working-directory: ${{ runner.temp }}/smoke-test
         run: deno run --allow-read --allow-env --allow-net --node-modules-dir=manual deno-esm.ts

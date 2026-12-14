@@ -3,7 +3,7 @@
  * commit of its own, so that Bun and pnpm install it from git with no build step and no build
  * allowance.
  *
- * From a clean clone of this repository at that commit it installs from the lockfile with no
+ * From a source archive of that commit it installs from the lockfile with no
  * scripts, builds `dist/` with `bun run build`, drops scripts, development dependencies and root
  * overrides, and packs the package with `bun pm pack --ignore-scripts`. It then writes, in
  * this repository's object store, a commit with no parent whose tree is exactly the packed
@@ -183,11 +183,13 @@ const main = (args: readonly string[]): void => {
 
 	const work = mkdtempSync(join(tmpdir(), "surqlize-package-ref-"));
 	try {
-		const clone = join(work, "clone");
-		run(["git", "clone", "--quiet", "--no-checkout", root, clone], work);
-		run(["git", "checkout", "--quiet", "--detach", commit], clone);
+		const source = join(work, "source");
+		const archive = join(work, "source.tar");
+		mkdirSync(source);
+		run(["git", "archive", "--format=tar", "--output", archive, commit], root);
+		run(["tar", "-xf", archive, "-C", source], work);
 		const manifest = JSON.parse(
-			readFileSync(join(clone, "package.json"), "utf8"),
+			readFileSync(join(source, "package.json"), "utf8"),
 		);
 		const version: string = manifest.version;
 		if (tag !== undefined) {
@@ -206,10 +208,10 @@ const main = (args: readonly string[]): void => {
 			}
 		}
 
-		run(["bun", "install", "--frozen-lockfile", "--ignore-scripts"], clone);
-		run(["bun", "run", "build"], clone);
+		run(["bun", "install", "--frozen-lockfile", "--ignore-scripts"], source);
+		run(["bun", "run", "build"], source);
 		writeFileSync(
-			join(clone, "package.json"),
+			join(source, "package.json"),
 			`${JSON.stringify(refManifest(manifest), null, "\t")}\n`,
 		);
 		const packed = join(work, "packed");
@@ -224,7 +226,7 @@ const main = (args: readonly string[]): void => {
 				"--destination",
 				packed,
 			],
-			clone,
+			source,
 		);
 		const tarball = readdirSync(packed).find((file) => file.endsWith(".tgz"));
 		if (tarball === undefined) {

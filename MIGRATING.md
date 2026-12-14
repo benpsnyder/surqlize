@@ -1,14 +1,16 @@
 # Migrating from surqlize 0.1 to 1.0
 
-This guide is for a project that uses surqlize 0.1 on the `surrealdb` 2.x SDK and moves to surqlize 1.0, which runs on the `surrealdb` 3.0 SDK (`3.0.0-alpha.2`). surqlize 1.0 is in alpha. It is a proposal on a fork, not a SurrealDB release.
+This guide is for a project that uses surqlize 0.1 on the `surrealdb` 2.x SDK and moves to surqlize 1.0, which runs on the `surrealdb` 3.0 SDK (`3.0.0-alpha.6`). surqlize 1.0 is in alpha. It is a proposal on a fork, not a SurrealDB release.
 
 The schema (`table`, `edge`, `t.*`) and the query builder (`db.select()`, `db.create()`, `.where()`, `.return()` and the rest) work as they did. What changes is the connection you give `orm()`, and the parts of surqlize that touch the SDK. Each section below names one change, with a "Before" (surqlize 0.1 on `surrealdb` 2.x) and an "After" (surqlize 1.0 on `surrealdb` 3.0).
 
-This guide covers what surqlize users meet. For every 2.x call of the SDK itself and its 3.0 form, see [the SDK's MIGRATING.md](https://github.com/benpsnyder/surrealdb.js).
+This guide covers what surqlize users meet. For every 2.x call of the SDK itself and its 3.0 form, see [the SDK's MIGRATING.md](https://github.com/benpsnyder/surrealdb.js/blob/v3-effect-alpha.6/MIGRATING.md).
 
 ## Installing
 
-The `surrealdb` 3.0 SDK is not on npm. Install it, and surqlize, from git package refs. Each holds the built package, so nothing is built on install. surqlize's tags have the form `surqlize-<version>`, such as `surqlize-1.0.0-alpha.4`. `effect` 4 is a peer of the SDK and of surqlize, so install it too.
+The examples target the alpha.5 package once tagged. Use TypeScript 5.9 or later with strict checking. The SDK already requires that floor. Projects using 5.0 through 5.8 must upgrade their compiler. The alpha.5 fix for TS5114 lets TypeScript 7.1 check both entry points with `skipLibCheck: false`. Keep one installed copy each of the SDK and Effect. For generated tables use the matching `effect-surrealkit` rc.7 emitter and regenerate both the code and its manifest from the original schema document.
+
+The `surrealdb` 3.0 SDK is not on npm. Install it, and surqlize, from git package refs. Each holds the built package, so nothing is built on install. surqlize's tags have the form `surqlize-<version>`, such as `surqlize-1.0.0-alpha.5`. `effect` 4 is a peer of the SDK and of surqlize, so install it too.
 
 Before:
 
@@ -24,8 +26,8 @@ Before:
 After:
 
 ```bash
-bun add surqlize@github:benpsnyder/surqlize#surqlize-1.0.0-alpha.4 \
-  surrealdb@github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.5 \
+bun add surqlize@github:benpsnyder/surqlize#surqlize-1.0.0-alpha.5 \
+  surrealdb@github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.6 \
   effect@^4.1.7
 ```
 
@@ -33,8 +35,8 @@ bun add surqlize@github:benpsnyder/surqlize#surqlize-1.0.0-alpha.4 \
 {
   "dependencies": {
     "effect": "^4.1.7",
-    "surqlize": "github:benpsnyder/surqlize#surqlize-1.0.0-alpha.4",
-    "surrealdb": "github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.5"
+    "surqlize": "github:benpsnyder/surqlize#surqlize-1.0.0-alpha.5",
+    "surrealdb": "github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.6"
   }
 }
 ```
@@ -85,7 +87,7 @@ const db = orm(surreal, user);
 
 - Close the client with `surreal.close()`, or declare it with `await using`.
 - The address is typed by its scheme. A URL read from configuration goes through the SDK's `isWebSocketUrl()` first.
-- In `3.0.0-alpha.2`, a namespace and database given to `connect` should already exist: a query on ones that do not may be refused, depending on the server. Over WebSocket, `await surreal.use({ namespace, database })` after connecting creates them.
+- SDK alpha.6 selects the namespace and database given to `connect`. When creating a database, define it explicitly in your setup and select it with `use` before querying.
 
 ### No unconnected client
 

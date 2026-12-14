@@ -83,7 +83,17 @@ Where an item builds on an open pull request upstream, its work is brought onto 
 - ✅ CI tests the newest patch of each server line: SurrealDB 3.0.5, 3.1.6, 3.2.6, 3.3.5, and 4.0.1, the line the embedded engine runs and the first 4.x server tested. SurrealDB 4.0 runs a statement that loses a transaction conflict again by itself before it reports the conflict, so the store's conflict test now makes the conflict reach the store on every version.
 - ✅ Version 1.0.0-alpha.4.
 
+## 1.0.0-alpha.5 candidate
+
+- Check the packed package in fresh consumers with strict declaration checking on TypeScript 5.9, 6.0, 7.0 and both 7.1 previews. Inferring the array element before expanding its schema prevents the recursive comparison of two ORMs from failing with TS5114.
+- Use SDK alpha.6, Effect 4.2.1, effect-surrealkit rc.7 and native 4.0.2 in development. Keep the optional bridge out of a minimal installation. Regenerate the two checked fixture manifests.
+- Leave development overrides out of the built Git package. npm previously refused to repack the artifact with EOVERRIDE. Export the reviewed source tree for packaging and include the migration and Kit declarations in the dist check.
+- Use an isolated second server in the named-environment CLI tests. Bound its startup, report early exit and clean up partial setup.
+
 ## Later
+
+- Propagate the record key codec from generated descriptors into query arguments. Today the engine can still receive a tuple with missing or reordered components. Check the key before sending a dynamic input.
+- Recheck the analyzer and index rollback under repeated migrations and compare the catalog after every reversal.
 
 - SurrealDB 4.0's other differences, which the suite skips on a 4.x server and on the engine (`SURREALDB_4_CHANGED`): a field of a SCHEMAFULL table with rows changes only with `MIGRATE EXISTING ROWS`, SPLIT refuses a field the selection renames, and split rows sort differently by a hoisted alias.
 
