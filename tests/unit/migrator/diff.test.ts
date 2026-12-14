@@ -504,6 +504,8 @@ describe("An analyzer that an index uses", () => {
 	};
 
 	const defineOld = "DEFINE ANALYZER old TOKENIZERS BLANK;";
+	const overwriteOldIndex =
+		"DEFINE INDEX OVERWRITE body_ft ON post FIELDS body FULLTEXT ANALYZER old BM25(1.2,0.75);";
 	const oldIndex =
 		"DEFINE INDEX body_ft ON post FIELDS body FULLTEXT ANALYZER old BM25(1.2,0.75);";
 
@@ -538,7 +540,7 @@ describe("An analyzer that an index uses", () => {
 		// one goes only once the index has left it
 		expect(result.down).toEqual([
 			defineOld,
-			oldIndex,
+			overwriteOldIndex,
 			"REMOVE ANALYZER fresh;",
 		]);
 	});
@@ -574,7 +576,7 @@ describe("An analyzer that an index uses", () => {
 			"DEFINE INDEX OVERWRITE body_ft ON TABLE post FIELDS body FULLTEXT ANALYZER keep BM25(1.2,0.75);",
 			"REMOVE ANALYZER old;",
 		]);
-		expect(result.down).toEqual([defineOld, oldIndex]);
+		expect(result.down).toEqual([defineOld, overwriteOldIndex]);
 	});
 
 	test("is removed after the index that used it is dropped", () => {

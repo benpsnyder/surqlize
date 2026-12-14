@@ -154,7 +154,7 @@ export const appliedWith = (
 		yield* ensureMigrationsTable(send);
 
 		const [rows] = yield* send(
-			`SELECT * FROM ${MIGRATIONS_TABLE} ORDER BY appliedAt ASC;`,
+			`SELECT * FROM ${MIGRATIONS_TABLE} ORDER BY ordinal ASC, appliedAt ASC;`,
 		);
 
 		return rows === undefined || rows === null
@@ -203,8 +203,14 @@ const record = (
 			checksum: checksum(pending.display),
 		};
 
+		// Server-generated ids are random. Two writes can share a millisecond
+		// or the clock can move backwards. Allocate the next position in the
+		// same statement, after legacy entries that have no ordinal.
 		const [created] = yield* send(
-			`CREATE ${MIGRATIONS_TABLE} CONTENT $migration;`,
+			`CREATE ${MIGRATIONS_TABLE} SET
+				appliedAt = $migration.appliedAt, up = $migration.up,
+				down = $migration.down, checksum = $migration.checksum,
+				ordinal = ((SELECT VALUE ordinal FROM ${MIGRATIONS_TABLE} ORDER BY ordinal DESC LIMIT 1)[0] ?? 0) + 1;`,
 			{ migration },
 		);
 
@@ -296,11 +302,10 @@ const appliedMigrations = (
 			);
 		}
 		const read: AppliedMigration[] = [];
+		let previous = 0;
 		for (const [index, row] of rows.entries()) {
-			const { id, appliedAt, up, down, checksum } = (row ?? {}) as Record<
-				string,
-				unknown
-			>;
+			const { id, appliedAt, up, down, checksum, ordinal } = (row ??
+				{}) as Record<string, unknown>;
 			if (
 				!(id instanceof RecordId || typeof id === "string") ||
 				typeof appliedAt !== "string" ||
@@ -314,7 +319,34 @@ const appliedMigrations = (
 					),
 				);
 			}
+			const position = nextPosition(
+				ordinal,
+				previous,
+				read.at(-1)?.appliedAt === appliedAt,
+			);
+			if (position === undefined)
+				return Effect.fail(
+					migratorOrmError(
+						`Cannot determine migration order. Inspect ${MIGRATIONS_TABLE} and reconcile the history before rollback.`,
+					),
+				);
+			previous = position;
 			read.push({ id, appliedAt, up, down, checksum });
 		}
 		return Effect.succeed(read);
 	});
+
+// Legacy rows precede numbered rows and use position zero. Never guess
+// between tied legacy times or duplicate ordinals using a random record id.
+function nextPosition(
+	ordinal: unknown,
+	previous: number,
+	sameTime: boolean,
+): number | undefined {
+	if (ordinal === undefined) return previous === 0 && !sameTime ? 0 : undefined;
+	return typeof ordinal === "number" &&
+		Number.isSafeInteger(ordinal) &&
+		ordinal > previous
+		? ordinal
+		: undefined;
+}

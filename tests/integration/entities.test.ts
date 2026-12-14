@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { Schema } from "effect";
+import { Effect, Schema } from "effect";
+import * as TestClock from "effect/testing/TestClock";
 import { t, table } from "../../src";
 import { Migrator } from "../../src/migrate";
 import { diff } from "../../src/migrator/diff";
@@ -187,9 +188,53 @@ describe("Database-level definitions", () => {
 			expect(await analyzers()).toEqual(["keep"]);
 		});
 
-		// A rollback replays the stored `DEFINE` of whatever was changed. For an
-		// index changed in place that is refused, as the index exists, so these
-		// two put the index through a create or a remove instead.
+		for (const delta of [0, -1]) {
+			test(`a populated in-place index change rolls back in application order (clock delta ${delta} ms)`, async () => {
+				const client = db().surreal;
+				const before = [analyzer("before", { tokenizers }), posts("before")];
+				const after = [
+					analyzer("after", { tokenizers, previousNames: ["before"] }),
+					posts("after"),
+				];
+				const apply = (defs: typeof before, at: number) =>
+					client.runEffect(
+						TestClock.setTime(at).pipe(
+							Effect.andThen(Migrator.migrate(defs)),
+							Effect.provide(TestClock.layer()),
+						),
+					);
+				const now = Date.UTC(2027, 0, 1);
+				const first = await apply(before, now);
+				await client.query(
+					'CREATE post:first SET body = "foo bar"; CREATE post:second SET body = "bar baz";',
+				);
+				const observer = await client.fork();
+				try {
+					const snapshot = () =>
+						observer.query(
+							"INFO FOR TABLE post; SELECT * FROM post ORDER BY id;",
+						);
+					const populated = await snapshot();
+					const second = await apply(after, now + delta);
+					if (!second) return expect.unreachable("Expected an index change");
+					expect(first?.appliedAt).toBe(new Date(now).toISOString());
+					expect(second.appliedAt).toBe(new Date(now + delta).toISOString());
+					expect((await plan(observer, after)).up).toEqual([]);
+					expect((await rollback(client))?.id).toEqual(second.id);
+					expect(await snapshot()).toEqual(populated);
+					expect(await analyzers()).toEqual(["before"]);
+					expect((await plan(observer, before)).up).toEqual([]);
+					expect(
+						await observer.query(
+							'SELECT VALUE body FROM post WHERE body @@ "foo"',
+						),
+					).toEqual([["foo bar"]]);
+				} finally {
+					await observer.close();
+				}
+			});
+		}
+
 		test("rolls a rename back to the old name and its index", async () => {
 			const before = [
 				analyzer("before", { tokenizers }),

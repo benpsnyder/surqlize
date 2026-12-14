@@ -263,7 +263,11 @@ function diffNamed<T extends { previousNames?: string[] }>(
 				kind: `${kind}.modify`,
 				target: name,
 				up: [define(name, spec, true)],
-				down: [`${existing};`],
+				// A modified index still exists. Restoring one that was dropped
+				// or renamed uses a plain DEFINE in the other branches.
+				down: [
+					`${existing.replace(/^DEFINE INDEX /i, "DEFINE INDEX OVERWRITE ")};`,
+				],
 			});
 		}
 	}

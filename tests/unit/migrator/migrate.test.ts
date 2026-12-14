@@ -170,7 +170,11 @@ describe("migrate", () => {
 describe("rollback", () => {
 	test("runs the down statements of the most recent migration", async () => {
 		const older = migration({ id: "m:1", down: ["REMOVE TABLE older;"] });
-		const newer = migration({ id: "m:2", down: ["REMOVE TABLE newer;"] });
+		const newer = migration({
+			id: "m:2",
+			appliedAt: "2026-01-01T00:00:00.001Z",
+			down: ["REMOVE TABLE newer;"],
+		});
 		const { surreal, sql } = withHistory([older, newer]);
 
 		const undone = await rollback(surreal);
@@ -178,6 +182,19 @@ describe("rollback", () => {
 		expect(undone?.id).toBe("m:2");
 		expect(sql()).toContain("REMOVE TABLE newer;");
 		expect(sql()).not.toContain("REMOVE TABLE older;");
+	});
+
+	test("refuses ambiguous legacy timestamps and duplicate ordinals before undo", async () => {
+		for (const position of [{}, { ordinal: 1 }]) {
+			const { surreal, sql } = withHistory([
+				{ ...migration({ id: "m:1" }), ...position },
+				{ ...migration({ id: "m:2" }), ...position },
+			]);
+			await expect(rollback(surreal)).rejects.toThrow(
+				"Cannot determine migration order",
+			);
+			expect(sql().some((s) => /^(REMOVE|DELETE)/.test(s))).toBe(false);
+		}
 	});
 
 	test("deletes the record it reversed", async () => {
@@ -357,7 +374,9 @@ describe("applied", () => {
 		const { surreal, sql } = withHistory([migration({ id: "m:1" })]);
 
 		expect(await applied(surreal)).toHaveLength(1);
-		expect(sql().some((s) => s.includes("ORDER BY appliedAt ASC"))).toBe(true);
+		expect(
+			sql().some((s) => s.includes("ORDER BY ordinal ASC, appliedAt ASC")),
+		).toBe(true);
 	});
 
 	test("returns nothing rather than failing on a fresh database", async () => {

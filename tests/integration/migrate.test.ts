@@ -87,6 +87,33 @@ describe("Applying and reversing migrations", () => {
 		).toBeLessThanOrEqual(0);
 	});
 
+	test("new migrations follow legacy history even when its clock was ahead", async () => {
+		const client = db().surreal;
+		const original = table("legacy", { body: t.string() });
+		const first = await migrate(client, [original]);
+		if (!first) return expect.unreachable("Expected a legacy table");
+		await client.query(
+			"UPDATE _migrations SET ordinal = NONE, appliedAt = '2099-01-01T00:00:00.000Z';",
+		);
+		await client.query('CREATE legacy:one SET body = "kept";');
+		const second = await migrate(client, [
+			original,
+			table("later", { n: t.number() }),
+		]);
+		if (!second) return expect.unreachable("Expected a second migration");
+		expect((await applied(client)).map((m) => m.id)).toEqual([
+			first.id,
+			second.id,
+		]);
+		expect((await rollback(client))?.id).toEqual(second.id);
+		expect(await client.query("SELECT VALUE body FROM legacy;")).toEqual([
+			["kept"],
+		]);
+		expect(
+			(await plan(client, [original], { removeMissing: true })).up,
+		).toEqual([]);
+	});
+
 	test("the migrations table is not mistaken for schema drift", async () => {
 		const user = table("user", { name: t.string() });
 		await migrate(db().surreal, [user]);
@@ -218,10 +245,6 @@ describe("Access keys", () => {
 
 	test("a rollback that would restore a removed access is refused, and changes nothing", async () => {
 		await migrate(db().surreal, [keyed, bearer]);
-
-		// Two migrations recorded in the same millisecond have no order in the
-		// history, and the rollback below has to find the removal last
-		await Bun.sleep(5);
 
 		// What `--remove-missing` does to an access the schema stopped declaring
 		await migrate(db().surreal, [bearer], { removeMissing: true });
