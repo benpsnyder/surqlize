@@ -2,3 +2,4 @@
 /node_modules/
 /bun.lock
 /pnpm-lock.yaml
+/database/setup.surql
