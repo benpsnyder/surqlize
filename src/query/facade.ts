@@ -18,15 +18,18 @@ import { Cause, type Context, Deferred, Effect, Exit, Option } from "effect";
 import {
 	BoundQuery,
 	type CallFailure,
+	type Capability,
 	type Surreal,
 	Surreal as SurrealService,
 	SurrealUsageError,
+	type Transaction,
 	type TransactionBody,
 	type TransactionHandle,
 	type TransactionOptions,
 } from "surrealdb";
 import type { CallOptions } from "surrealdb/promise";
 import { OrmError } from "../error";
+import type { TransactionRegion } from "./core";
 import {
 	type AnyStatement,
 	executeTransaction,
@@ -45,11 +48,17 @@ import {
 	sessionOf,
 	timedOut,
 } from "./request.ts";
+import {
+	type PromiseScopedQueries,
+	type ScopedQueries,
+	scopedTransaction,
+	type TransactionOpener,
+} from "./scoped";
 
 /** A client or a session of `surrealdb/promise`: it runs an Effect on its own connection. */
 interface RunsEffects {
 	readonly runEffect: <A, E>(
-		program: Effect.Effect<A, E, Surreal>,
+		program: Effect.Effect<A, E, Surreal | Capability.Transactions>,
 		options?: CallOptions,
 	) => PromiseLike<A>;
 }
@@ -419,4 +428,39 @@ export function runFacade<A>(
 	).then((exit) =>
 		Exit.isSuccess(exit) ? exit.value : fail(rejection(exit.cause, signal)),
 	);
+}
+
+/** The Promise edge uses the opener's service context and the original failure. */
+export function runScoped<A, F>(
+	handle: SurrealHandle,
+	request: RequestOptions,
+	parent: import("../schema/model").ModelTransactionLifecycle["parent"],
+	open: TransactionOpener<F>,
+	body: (scope: PromiseScopedQueries) => Promise<A>,
+	options?: TransactionOptions,
+): Promise<A> {
+	const session = sessionOf(handle, "transactionWith()");
+	if (!runsEffects(session))
+		return Promise.reject(
+			new OrmError("transactionWith() needs an SDK client with runEffect"),
+		);
+	const call = callOptions(request);
+	const program = scopedTransaction<A, unknown, never, F>(
+		parent,
+		open,
+		<Region extends TransactionRegion>(tx: ScopedQueries<Region>) =>
+			Effect.flatMap(Effect.context<Transaction<Region>>(), (context) =>
+				Effect.tryPromise({
+					try: () =>
+						body({
+							execute: (stmt, ...args) =>
+								runIn(context, tx.execute(stmt, ...args), call),
+							run: (query) => runIn(context, tx.run(query), call),
+						}),
+					catch: (error) => error,
+				}),
+			),
+		options,
+	);
+	return Promise.resolve(session.runEffect(program, call));
 }

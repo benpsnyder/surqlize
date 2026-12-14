@@ -6,7 +6,8 @@
 		"noUnusedParameters": false,
 		"paths": {
 			"surqlize": ["./dist/index.d.ts"],
-			"surqlize/effect": ["./dist/effect/index.d.ts"]
+			"surqlize/effect": ["./dist/effect/index.d.ts"],
+			"surqlize/surrealkit": ["./dist/surrealkit/index.d.ts"]
 		}
 	},
 	"include": [
@@ -14,6 +15,7 @@
 		"tests/unit/types/await-query.test.ts",
 		"tests/unit/types/delete-return.test.ts",
 		"tests/unit/types/query-shape.test.ts",
+		"tests/unit/types/scoped.test.ts",
 		"tests/unit/types/readonly-writes.test.ts",
 		"tests/unit/types/relate-return.test.ts",
 		"tests/readme/.generated/*.ts"

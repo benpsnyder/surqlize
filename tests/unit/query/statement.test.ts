@@ -64,6 +64,7 @@ describe("Query.statement()", () => {
 	test("binds the query's values and takes no arguments", () => {
 		const query = db.select("user").where((u) => u.age.gte(18));
 		const bound = query.statement().bind();
+		if (!("ok" in bound)) throw new Error("plain query acquired a model guard");
 
 		expect(bound).toEqual({ ok: true, value: query.prepare().bindings });
 		expect(Object.values(bound.value)).toContainEqual(new Table("user"));

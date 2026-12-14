@@ -23,7 +23,7 @@
  *
  * @module
  */
-import { Effect, Exit, Layer, type Scope, Stream } from "effect";
+import { Effect, Layer, type Scope, Stream } from "effect";
 import {
 	BoundQuery,
 	type CallFailure,
@@ -55,14 +55,19 @@ import {
 import { type LiveQuery, registerLive } from "../query/live";
 import type { AnyConnection } from "../query/request";
 import {
-	commitModelTransactionLifecycle,
-	createModelTransactionLifecycle,
-	invalidateModelTransactionLifecycle,
-	type ModelRuntimeContext,
-	type ModelTransactionLifecycle,
-	registerModelContext,
-	registerTransactionModel,
-} from "../schema/model";
+	modelAttempts,
+	queryOn,
+	type ScopedBody,
+	scopedTransaction,
+	type TransactionOpener,
+} from "../query/scoped";
+
+export type {
+	ScopedBody,
+	ScopedQueries,
+	TransactionOpener,
+} from "../query/scoped";
+
 import {
 	type AnyTable,
 	type MappedTables,
@@ -79,7 +84,6 @@ import {
 	type StoreOptions,
 	type StoreSnapshot,
 } from "../store";
-import { __ctx } from "../utils/workable";
 
 export type { AnyQuery, OrmFailure, PlainOrmError, TransactionRegion };
 
@@ -136,21 +140,6 @@ const detached: AnyConnection = (() => {
 		runEffect: refuse("runEffect"),
 	};
 })();
-
-// The same immutable query may run on several concurrent transactions. Bind
-// the decoded models through a private view of the owning attempt's builders.
-const transactionViews = new WeakMap<
-	object,
-	ModelTransactionLifecycle["parent"]
->();
-
-function queryOn<Q extends AnyQuery>(query: Q, handle: object): Q {
-	const view = transactionViews.get(handle);
-	if (!view) return query;
-	const scoped = query.clone();
-	scoped[__ctx] = { ...query[__ctx], orm: view };
-	return scoped;
-}
 
 /**
  * The ORM of `surqlize/effect`. Its builders are the Promise API's
@@ -240,12 +229,17 @@ export class EffectOrm<T extends AnyTable[] = AnyTable[]> {
 		const request = query.requestOptions;
 		return on === undefined
 			? onSurreal((port) => executeQuery(query, port, request))
-			: executeQuery(
-					queryOn(query, on),
-					{
-						query: (text, bindings) => on.query(new BoundQuery(text, bindings)),
-					},
-					request,
+			: Effect.flatMap(
+					build(() => queryOn(query, on)),
+					(scoped) =>
+						executeQuery(
+							scoped,
+							{
+								query: (text, bindings) =>
+									on.query(new BoundQuery(text, bindings)),
+							},
+							request,
+						),
 				);
 	}
 
@@ -285,32 +279,27 @@ export class EffectOrm<T extends AnyTable[] = AnyTable[]> {
 		| Capability.Transactions
 		| Surreal
 	> {
-		return Effect.suspend(() => {
-			let current: ModelTransactionLifecycle | undefined;
-			return executeTransaction<A, E, R>((tx) => {
-				// A conflict retry gets a fresh handle. Only the last attempt can commit.
-				if (current) invalidateModelTransactionLifecycle(current);
-				const models = createModelTransactionLifecycle(this.builders);
-				current = models;
-				const view = this.builders.validated(this.builders.validation);
-				transactionViews.set(
-					tx,
-					Object.assign(view, {
-						[registerModelContext]: (context: ModelRuntimeContext) =>
-							registerTransactionModel(models, context),
-					}),
-				);
+		return modelAttempts(this.builders, (start) =>
+			executeTransaction<A, E, R>((tx) => {
+				start(tx);
 				return body(tx);
-			}, options).pipe(
-				Effect.onExit((exit) =>
-					Effect.sync(() => {
-						if (!current) return;
-						if (Exit.isSuccess(exit)) commitModelTransactionLifecycle(current);
-						else invalidateModelTransactionLifecycle(current);
-					}),
-				),
-			);
-		});
+			}, options),
+		);
+	}
+
+	/** Join typed statements and ORM builders under one externally supplied opener. */
+	transactionWith<A, E, R, F>(
+		open: TransactionOpener<F>,
+		body: ScopedBody<A, E, R>,
+		options?: TransactionOptions,
+	): Effect.Effect<
+		A,
+		E | F,
+		| Exclude<R, Transaction<TransactionRegion>>
+		| Surreal
+		| Capability.Transactions
+	> {
+		return scopedTransaction(this.builders, open, body, options);
 	}
 
 	/**

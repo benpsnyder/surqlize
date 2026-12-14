@@ -509,6 +509,29 @@ export function usesModelBase(model: ModelClass): boolean {
 	return model.prototype instanceof ModelBase;
 }
 
+/** Whether decoding can create ORM-bound records, including fetched links. */
+export function hasModel(
+	type: AbstractType,
+	seen = new Set<AbstractType>(),
+): boolean {
+	if (seen.has(type)) return false;
+	seen.add(type);
+	if (MODEL_SCHEMA in type) return true;
+	if (type instanceof ObjectTypeClass)
+		return Object.values<AbstractType>(type.schema).some((field) =>
+			hasModel(field, seen),
+		);
+	if (type instanceof OptionTypeClass || type instanceof SetTypeClass)
+		return hasModel(type.schema, seen);
+	if (type instanceof ArrayTypeClass || type instanceof UnionTypeClass) {
+		const inner = type.schema;
+		return Array.isArray(inner)
+			? inner.some((field) => hasModel(field, seen))
+			: hasModel(inner, seen);
+	}
+	return false;
+}
+
 /**
  * Bind already-parsed model instances by following their schema nodes. This
  * never hydrates or reconstructs records; it only adds WeakMap context.

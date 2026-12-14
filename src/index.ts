@@ -33,6 +33,7 @@ export type {
 	RetryValue,
 	SurrealConnection,
 } from "./query/request";
+export type { PromiseScopedQueries, TransactionOpener } from "./query/scoped";
 export * from "./query/select";
 export {
 	classifyFailure,

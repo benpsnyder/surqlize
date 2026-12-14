@@ -1,3 +1,4 @@
+import { Context, Effect } from "effect";
 import {
 	type Bindings,
 	type Err,
@@ -7,8 +8,10 @@ import {
 	type ServerFailure,
 	type Statement,
 	statement,
+	statementTarget,
 } from "surrealdb";
 import { type DuplicateSurrealError, OrmError } from "../error";
+import { registerModelContext } from "../schema/model";
 import { duplicateInstall } from "./request";
 
 /**
@@ -41,7 +44,7 @@ export type QueryFailure = ServerFailure | DuplicateSurrealError;
  */
 export type QueryStatement<T> = Statement<
 	[],
-	Ok<Bindings>,
+	Ok<Bindings> | Effect.Effect<Bindings, QueryDecodeError>,
 	Ok<T> | Err<QueryDecodeError>,
 	(error: ServerFailure) => QueryFailure
 >;
@@ -60,11 +63,30 @@ export function queryStatement<T>(
 	text: string,
 	bindings: Bindings,
 	parse: (value: unknown) => T,
+	owner?: object,
 ): QueryStatement<T> {
 	const bound = ok(Object.freeze({ ...bindings }));
 	return statement({
 		text,
-		bind: (): Ok<Bindings> => bound,
+		bind: () =>
+			owner === undefined
+				? bound
+				: Effect.gen(function* () {
+						const target = yield* statementTarget;
+						const scoped = registerModelContext in owner;
+						if (
+							target === "transaction"
+								? !scoped || (yield* modelOwner) !== owner
+								: scoped
+						) {
+							return yield* Effect.fail(
+								new QueryDecodeError(
+									"Model statements require preparation and execution on the owning transaction",
+								),
+							);
+						}
+						return bound.value;
+					}),
 		decode: (results): Ok<T> | Err<QueryDecodeError> => {
 			if (results.length === 0) {
 				return err(
@@ -85,3 +107,9 @@ export function queryStatement<T>(
 		classify: classifyFailure,
 	});
 }
+
+/** Provided only while this ORM executes a statement it prepared on this handle. */
+export const modelOwner = Context.Reference<object | undefined>(
+	"surqlize/ModelOwner",
+	{ defaultValue: () => undefined },
+);

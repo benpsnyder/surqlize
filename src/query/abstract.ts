@@ -1,5 +1,5 @@
 import { BoundQuery } from "surrealdb";
-import { bindModelContexts } from "../schema/model";
+import { bindModelContexts, hasModel } from "../schema/model";
 import type { StandardSchemaV1 } from "../standard-schema";
 import type { AbstractType, ArrayType } from "../types";
 import {
@@ -330,9 +330,13 @@ export abstract class Query<
 		this.assertInput();
 		const ctx = displayContext();
 		const query = this[__display](ctx);
-		return new PreparedQuery<this["type"]>(query, ctx.variables, (value) =>
-			this.parseResult(value),
+		const prepared = new PreparedQuery<this["type"]>(
+			query,
+			ctx.variables,
+			(value) => this.parseResult(value),
 		);
+		if (hasModel(this[__type])) modelOwners.set(prepared, this[__ctx].orm);
+		return prepared;
 	}
 
 	/**
@@ -377,6 +381,8 @@ const BoundQueryBase: new (
 	bindings?: Record<string, unknown>,
 ) => BoundQuery = BoundQuery;
 
+const modelOwners = new WeakMap<object, object>();
+
 export class PreparedQuery<T> extends BoundQueryBase {
 	/** A Standard Schema for the answer of `surreal.query(this)`. */
 	readonly decoder: StandardSchemaV1<unknown, readonly [T]>;
@@ -405,7 +411,12 @@ export class PreparedQuery<T> extends BoundQueryBase {
 	 * SDK's `execute`. See {@link Query.statement}.
 	 */
 	statement(): QueryStatement<T> {
-		return queryStatement(this.query, this.bindings, this.#parse);
+		return queryStatement(
+			this.query,
+			this.bindings,
+			this.#parse,
+			modelOwners.get(this),
+		);
 	}
 }
 
