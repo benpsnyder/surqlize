@@ -19,6 +19,7 @@ import {
 	IdObjectTable,
 	PersonTable,
 } from "../../fixtures/surrealkit/example";
+import { outboxScope, queued } from "../../helpers/outbox";
 
 const data = { body: "b", title: "t" };
 const id = new RecordId("doc", "a");
@@ -88,6 +89,7 @@ test("a generated create keeps decoded pending data and runs one encoder on send
 	const storage = memoryStorage();
 	const gate = Promise.withResolvers<void>();
 	const store = createStore(orm(client, doc), {
+		outboxScope,
 		storage,
 		gate: () => gate.promise,
 	});
@@ -99,10 +101,12 @@ test("a generated create keeps decoded pending data and runs one encoder on send
 			title: 42,
 		});
 		expect(decode((await storage.load())[0]!.payload)).toMatchObject({
-			table: "doc",
-			id: "a",
-			kind: "create",
-			data: { body: "b", title: 42 },
+			operation: {
+				table: "doc",
+				id: "a",
+				kind: "create",
+				data: { body: "b", title: 42 },
+			},
 		});
 		expect(encoded).toBe(0);
 		gate.resolve();
@@ -137,11 +141,11 @@ test("invalid restored writes settle without retry and the next create succeeds"
 		{ table: "doc", kind: "delete", id: undefined },
 		{ table: "doc", kind: "create", id: "a", data },
 	];
-	for (const [i, op] of pending.entries()) await storage.put(i + 1, encode(op));
+	for (const [i, op] of pending.entries()) await storage.put(i + 1, queued(op));
 	const client = await connect();
 	const store = createStore(
 		orm(client, fromTable(DocTable), fromTable(IdObjectTable)),
-		{ storage },
+		{ outboxScope, storage },
 	);
 	try {
 		await store.ready;
@@ -270,7 +274,11 @@ test("an offline generated create replays the full nanosecond key", async () => 
 	const db = orm(client, reading);
 	const storage = memoryStorage();
 	const gate = Promise.withResolvers<void>();
-	const offline = createStore(db, { storage, gate: () => gate.promise });
+	const offline = createStore(db, {
+		outboxScope,
+		storage,
+		gate: () => gate.promise,
+	});
 	try {
 		await offline.ready;
 		offline.table("reading").create({}, { id: ["here", at] });
@@ -281,7 +289,11 @@ test("an offline generated create replays the full nanosecond key", async () => 
 		gate.resolve();
 	}
 	const sending = Promise.withResolvers<void>();
-	const restored = createStore(db, { storage, gate: () => sending.promise });
+	const restored = createStore(db, {
+		outboxScope,
+		storage,
+		gate: () => sending.promise,
+	});
 	try {
 		await restored.ready;
 		const write = restored.table("reading").create({}, { id: ["there", at] });
@@ -290,7 +302,9 @@ test("an offline generated create replays the full nanosecond key", async () => 
 		expect(write.id.id[0]).toBe("changed");
 		const saved = await storage.load();
 		expect(saved).toHaveLength(2);
-		expect(decode(saved[1]!.payload)).toMatchObject({ id: ["there", at] });
+		expect(decode(saved[1]!.payload)).toMatchObject({
+			operation: { id: ["there", at] },
+		});
 		expect(restored.pending.getSnapshot()[1]?.id).toEqual(["there", at]);
 		sending.resolve();
 		await write.committed;
@@ -376,6 +390,7 @@ test("a generated write takes its own native snapshot before storage is ready", 
 		return load();
 	};
 	const store = createStore(orm(client, fromTable(PersonTable)), {
+		outboxScope,
 		storage,
 		gate: () => gate.promise,
 	});
@@ -392,7 +407,7 @@ test("a generated write takes its own native snapshot before storage is ready", 
 		};
 		const pending = store.pending.getSnapshot()[0]?.data;
 		const stored = decode((await storage.load())[0]!.payload);
-		expect(stored).toMatchObject({ data: expected });
+		expect(stored).toMatchObject({ operation: { data: expected } });
 		expect(pending).toEqual(expected);
 		expect(pending?.created_at).toBeInstanceOf(DateTime);
 		expect(pending?.created_at).not.toBe(at);
@@ -418,11 +433,13 @@ test("a later stored create cannot dispatch an earlier unpersisted write", async
 	const put = storage.put;
 	const hold = Promise.withResolvers<void>();
 	const opened = Promise.withResolvers<void>();
+	delete storage.append;
 	storage.put = async (seq, payload) => {
 		if (seq === 1) await hold.promise;
 		await put(seq, payload);
 	};
 	const store = createStore(orm(client, fromTable(DocTable)), {
+		outboxScope,
 		storage,
 		gate: () => {
 			opened.resolve();

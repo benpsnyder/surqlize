@@ -7,9 +7,9 @@ import {
 	t,
 	table,
 } from "../../src";
-import { encode } from "../../src/store/codec";
 import { fromTable } from "../../src/surrealkit";
 import { DocTable, PersonTable } from "../fixtures/surrealkit/example";
+import { outboxScope, queued } from "../helpers/outbox";
 import { withTestDb } from "./setup";
 
 const getDb = withTestDb({
@@ -56,9 +56,9 @@ test("replaying a generated create keeps the assigned id and accepts subsequent 
 	const storage = memoryStorage();
 	await storage.put(
 		1,
-		encode({ table: "doc", kind: "create", id: "replay", data }),
+		queued({ table: "doc", kind: "create", id: "replay", data }),
 	);
-	const store = createStore(db, { storage });
+	const store = createStore(db, { outboxScope, storage });
 	try {
 		await store.ready;
 		const later = store.table("doc").create(data, { id: "next" });
@@ -91,7 +91,11 @@ test("queued generated creates, removals and nested merges settle in order", asy
 	const gate = Promise.withResolvers<void>();
 	const storage = memoryStorage();
 	const db = orm(surreal, fromTable(PersonTable));
-	const store = createStore(db, { gate: () => gate.promise, storage });
+	const store = createStore(db, {
+		gate: () => gate.promise,
+		outboxScope,
+		storage,
+	});
 	try {
 		await store.ready;
 		const input = {

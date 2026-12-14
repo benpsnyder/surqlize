@@ -4,6 +4,10 @@ import { Effect } from "effect";
 export interface OutboxStorage {
 	/** Every stored write, in any order. */
 	load(): Promise<ReadonlyArray<{ seq: number; payload: string }>>;
+	/** Allocate a position after all existing rows and write it atomically. */
+	append?(payload: string): Promise<number>;
+	/** Hold the operation while dispatching or reconciling, across browser tabs. */
+	withClaim?<A>(id: string, work: () => Promise<A>): Promise<A | undefined>;
 	/** Store a write, or replace the one with this `seq`. */
 	put(seq: number, payload: string): Promise<void>;
 	remove(seq: number): Promise<void>;
@@ -23,10 +27,16 @@ export interface OutboxStorage {
 /** Pending writes kept in memory only: lost with the page, but works everywhere. */
 export function memoryStorage(): OutboxStorage {
 	const entries = new Map<number, string>();
+	let last = 0;
 	return {
 		load: () =>
 			Promise.resolve([...entries].map(([seq, payload]) => ({ seq, payload }))),
+		append: (payload) => {
+			entries.set(++last, payload);
+			return Promise.resolve(last);
+		},
 		put: (seq, payload) => {
+			last = Math.max(last, seq);
 			entries.set(seq, payload);
 			return Promise.resolve();
 		},
@@ -37,7 +47,10 @@ export function memoryStorage(): OutboxStorage {
 		compareAndSwap: (seq, expected, next) => {
 			if (entries.get(seq) !== expected) return Promise.resolve(false);
 			if (next === undefined) entries.delete(seq);
-			else entries.set(seq, next);
+			else {
+				last = Math.max(last, seq);
+				entries.set(seq, next);
+			}
 			return Promise.resolve(true);
 		},
 	};
@@ -49,6 +62,8 @@ export function memoryStorage(): OutboxStorage {
  * `indexedDB` global).
  */
 export function indexedDbStorage(name = "surqlize-outbox"): OutboxStorage {
+	if (!globalThis.navigator?.locks)
+		throw new Error("IndexedDB outboxes require Web Locks in a secure context");
 	const STORE = "ops";
 
 	const open = Effect.runSync(
@@ -99,6 +114,27 @@ export function indexedDbStorage(name = "surqlize-outbox"): OutboxStorage {
 			});
 			return rows;
 		},
+		append: async (payload) => {
+			let seq = 0;
+			await run("readwrite", (store) => {
+				const request = store.openKeyCursor(null, "prev");
+				request.onsuccess = () => {
+					seq = Number(request.result?.key ?? 0) + 1;
+					if (!Number.isSafeInteger(seq) || seq <= 0) {
+						store.transaction.abort();
+						return;
+					}
+					store.add(payload, seq);
+				};
+			});
+			return seq;
+		},
+		withClaim: async (id, work) =>
+			await navigator.locks.request(
+				`surqlize:outbox:${name}:${id}`,
+				{ ifAvailable: true },
+				async (lock) => (lock ? work() : undefined),
+			),
 		put: (seq, payload) => run("readwrite", (store) => store.put(payload, seq)),
 		remove: (seq) => run("readwrite", (store) => store.delete(seq)),
 		compareAndSwap: async (seq, expected, next) => {

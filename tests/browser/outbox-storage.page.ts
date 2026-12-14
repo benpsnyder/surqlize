@@ -1,4 +1,5 @@
 import { indexedDbStorage } from "../../src/store/outbox";
+import { recovery } from "./outbox-recovery.page";
 
 function check(ok: boolean, message: string) {
 	if (!ok) throw new Error(message);
@@ -77,6 +78,9 @@ async function verify() {
 	await afterSuccess(() => first.put(1, "uncommitted"), true);
 	await afterSuccess(() => first.remove(1), true);
 	await afterSuccess(() => first.load(), true);
+	const append = first.append;
+	if (!append) throw new Error("IndexedDB lacks atomic append");
+	await afterSuccess(() => append("aborted"), true);
 	const left = first.compareAndSwap;
 	const right = second.compareAndSwap;
 	if (!left || !right) throw new Error("IndexedDB lacks compareAndSwap");
@@ -126,8 +130,10 @@ async function verify() {
 	check(snapshot[0]?.payload === "old", "A prior snapshot changed");
 }
 
-const result = await verify().then(
-	() => "passed",
-	(error: unknown) => String(error),
-);
+const result = await verify()
+	.then(recovery)
+	.then(
+		() => "passed",
+		(error: unknown) => String(error),
+	);
 await fetch("/result", { method: "POST", body: result });

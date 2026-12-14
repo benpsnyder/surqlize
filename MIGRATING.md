@@ -6,6 +6,15 @@ The schema (`table`, `edge`, `t.*`) and the query builder (`db.select()`, `db.cr
 
 This guide covers what surqlize users meet. For every 2.x call of the SDK itself and its 3.0 form, see [the SDK's MIGRATING.md](https://github.com/benpsnyder/surrealdb.js/blob/v3-effect-alpha.8/MIGRATING.md).
 
+## Pending writes from alpha.6 and earlier
+
+Before opening a persistent queue, stop every older tab or writer, back up the queue and database together and verify the original owner. The old records lack delivery information. Treat each one as possibly committed.
+
+1. Choose a stable, non-secret scope key for the server, namespace, database and owner. Supply `outboxScope: { key, current, legacy: "review" }` alongside `storage` only after checking ownership. A queue with mixed or unknown owners requires manual separation first. Without this opt-in, `store.ready` rejects on an unscoped record. No automatic send occurs.
+2. Await `store.ready`. Each adopted operation has a durable ID and revision. Remove the legacy option after conversion. Reopening the queue retains the same outstanding decisions. A new scope cannot claim a converted entry.
+3. Inspect `store.pending.unresolved()` and [resolve each operation](README.md#optimistic-and-offline-writes) against independent evidence. Preserve current rows, including edits made since the first request. A missing reply alone never authorizes another write. Keep other writers quiescent while proving that a write was never applied.
+4. Before reverting the code, settle every pending write, verify the final effects independently and retain a compatible backup. Older code cannot read the version-two envelopes. Do not hand an unsettled queue to a prior reader.
+
 ## Migration history from alpha.6 and earlier
 
 **Back up the database and test a restore before upgrading the migration writer.** Older versions select an inverse by a millisecond timestamp. If two applications share a timestamp, or the clock moves backwards, an older client can reverse the wrong migration and remove a populated table. An earlier client can also show a preview and execute a different change after confirmation.
@@ -44,7 +53,7 @@ Upgrade the SDK and ORM together. Use SDK alpha.8 with this version of the ORM a
 
 **Projection order.** Call `fetch("author")` before `return(post => ({ writer: post.author }))`. The builder resolves the requested link under its output alias. If you project first, the callback has already committed to the record id type. The reverse order now fails at construction.
 
-**Stored writes.** A generated create that omits a server default preserves the existing default on replay. A repeated operation can still trigger an update event. If an answer is missing, reconcile the committed state independently. The outbox now preserves SDK DateTime values at nanosecond precision. Older readers cannot decode those entries. Before reverting, retain a backup and settle or reconcile pending writes with the new reader. Never delete an unsettled queue or treat changing dependencies as a data restore.
+**Stored writes.** A generated create that omits a server default preserves the existing default on an upsert. A repeated operation can still trigger an update event. If an answer is missing, reconcile the committed state independently. The outbox now preserves SDK DateTime values at nanosecond precision. Older readers cannot decode those entries. Before reverting, retain a backup and settle or reconcile pending writes with the new reader. Never delete an unsettled queue or treat changing dependencies as a data restore.
 
 ## Installing
 

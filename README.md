@@ -1914,9 +1914,9 @@ await committed; // the stored record, once the database has accepted the write
 - **The id is known at once.** `create()` generates a record id unless you pass `{ id }`, so the record can be used before the database has seen it.
 - **Shown on top of the database's state.** Pending writes are applied to the result of each query of the table. When the database accepts a write, its answer replaces the pending write in the result, so nothing flickers when the live notification for it arrives. See [Filtered queries](#filtered-queries-and-local-writes) for how a write enters or leaves a filtered result.
 - **A refusal is taken back.** If the database refuses a write (a failed assertion, a missing record for an update, a permissions error), the change disappears from the results and `committed` rejects with the error.
-- **A connection problem is not a refusal.** The write stays queued, is retried with a growing delay, and is sent as soon as the connection returns, before the queries read again. While offline, `committed` stays pending. A conflict with a concurrent write, which the database reports as retryable (SurrealDB 3.1 or later), is treated the same way: the write was not applied, so it is sent again. `store.pending` has `subscribe` and `getSnapshot` for the writes that are waiting, for example to show an "unsaved changes" indicator.
-- **Merging.** Writes to the same record that have not been sent yet are combined, so editing a field repeatedly offline sends one write. Updates merge top-level fields: the last write to a field wins, and a nested object is replaced as a whole. Text is not merged.
-- **Safe to send twice.** A write that was sent but whose answer was lost is sent again. A create is an upsert of the whole record, an update is a merge, and deleting a missing record is not an error, so repeating any of them leaves the same record.
+- **Retry requires evidence.** A write that the SDK could not send can retry with backoff, as can a structured transaction conflict. An operation whose outcome is uncertain stays in the queue. Later writes to the same record wait behind it. Other records can proceed. Use `store.pending.subscribe` with `getSnapshot()` for the optimistic list.
+- **Merging.** The private memory queue combines unsent updates to a handwritten table by top-level field. Assigning a nested object replaces the earlier assignment. Generated inputs and multi-writer IndexedDB edits stay separate. An attempted write never absorbs an edit.
+- **A missing reply requires reconciliation.** A repeated upsert can trigger an event twice or overwrite a newer edit. The store records intent before dispatch, including an operation ID and revision. An interrupted dispatch, lost response, undecodable answer or interrupted cleanup leaves an entry for review. Inspect `store.pending.unresolved()`. Do not infer the result from a timeout.
 
 #### Filtered queries and local writes
 
@@ -1950,9 +1950,28 @@ By default pending writes are kept in memory, so they survive a dropped connecti
 ```ts
 import { createStore, indexedDbStorage } from "surqlize";
 
-const store = createStore(db, { storage: indexedDbStorage("my-app") });
-await store.ready; // writes left by an earlier session are sent from here
+// This example has one fixed owner. Use a different key per connection scope.
+const owner = "example-owner";
+const store = createStore(db, {
+  storage: indexedDbStorage("my-app"),
+  outboxScope: { key: owner, current: () => owner },
+});
+await store.ready;
+const issues = store.pending.unresolved();
 ```
+
+Use a stable opaque key for one server, namespace, database and owner. In an application with changing identity, `current()` must read the active key and return `undefined` when no owner is active. Dispose of the store before switching owners and create a new one for the new scope. The connection gate must finish before dispatch. Each IndexedDB writer requires a secure context with Web Locks. Call `store.pending.flush()` to refresh other tabs' decisions. A custom storage adapter providing only `load`, `put` and `remove` needs a single writer.
+
+After an independent receipt or domain readback proves the outcome of an operation, pass the exact issue to `store.pending.resolve`. Keep the issue pending while evidence is inconclusive. The ID is local queue identity. It provides no server-side deduplication.
+
+```ts illustrative
+// The application has verified the event for this operation independently.
+// Pass the current raw SDK row so a newer edit is preserved.
+const [row] = await client.query("SELECT * FROM ONLY task:a");
+await store.pending.resolve(issue, { decision: "applied", row });
+```
+
+Use `row: undefined` for a confirmed delete. The store checks the key and parses a returned row against the table before acknowledging it. Only a proven absence of the operation permits `{ decision: "not-applied" }`. A snapshot taken while an earlier write may still commit cannot establish absence. An invalid result or a confirmed answer awaiting cleanup cannot be replayed. To abandon an entry deliberately, use `{ decision: "discard" }`. This rejects its local waiter and leaves server data alone. A changed revision requires a fresh decision. See [upgrading an existing queue](MIGRATING.md#pending-writes-from-alpha6-and-earlier).
 
 Values in a stored write can be strings, numbers, booleans, null, dates, record ids, uuids, durations, bigints, and arrays and plain objects of those. A write holding anything else is rejected when it is made, with the path of the value.
 

@@ -3,6 +3,7 @@ import { act, createElement, StrictMode } from "react";
 import { create, type ReactTestRenderer } from "react-test-renderer";
 import { createStore, memoryStorage, orm, t, table } from "../../src";
 import { StoreProvider, usePending, useQuery, useStore } from "../../src/react";
+import { outboxScope } from "../helpers/outbox";
 import { withTestDb } from "./setup";
 
 (
@@ -41,11 +42,13 @@ describe("React bindings (integration)", () => {
 		const store = createStore(orm(surreal, task), {
 			idleMs: 20,
 			debounceMs: 10,
+			outboxScope,
 			storage: {
 				...storage,
-				async put(seq, payload) {
-					await storage.put(seq, payload);
+				async append(payload) {
+					const seq = await storage.append!(payload);
 					await release.promise;
+					return seq;
 				},
 			},
 		});

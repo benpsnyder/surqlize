@@ -1,5 +1,10 @@
 export type { OutboxOp, OutboxStorage } from "./outbox";
 export { indexedDbStorage, memoryStorage } from "./outbox";
+export type {
+	OutboxIssue,
+	OutboxResolution,
+	OutboxScope,
+} from "./outbox-recovery";
 export { applyOverlay } from "./overlay";
 export type {
 	ConnectionSignal,

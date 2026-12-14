@@ -7,12 +7,20 @@ const browser =
 	process.env.CHROME_BIN ?? Bun.which("google-chrome") ?? Bun.which("chromium");
 if (!browser) throw new Error("Set CHROME_BIN to a Chromium executable");
 const build = await Bun.build({
-	entrypoints: [join(import.meta.dir, "outbox-storage.page.ts")],
+	entrypoints: [
+		join(import.meta.dir, "outbox-storage.page.ts"),
+		join(import.meta.dir, "outbox-recovery.worker.ts"),
+	],
 	target: "browser",
 	format: "esm",
 });
-const [page] = build.outputs;
-if (!build.success || !page)
+const page = build.outputs.find((file) =>
+	file.path.endsWith("outbox-storage.page.js"),
+);
+const worker = build.outputs.find((file) =>
+	file.path.endsWith("outbox-recovery.worker.js"),
+);
+if (!build.success || !page || !worker)
 	throw new AggregateError(build.logs, "Failed to bundle the page");
 
 const cleanup = new AsyncDisposableStack();
@@ -32,6 +40,10 @@ try {
 						'<!doctype html><script type="module" src="/page.js"></script>',
 						{ headers: { "Content-Type": "text/html" } },
 					);
+				case "/worker.js":
+					return new Response(worker, {
+						headers: { "Content-Type": "text/javascript" },
+					});
 				case "/page.js":
 					return new Response(page, {
 						headers: { "Content-Type": "text/javascript" },
@@ -76,7 +88,9 @@ try {
 		chrome.exited.then((code) => `Browser exited early (${code})`),
 	]);
 	if (result !== "passed") throw new Error(result);
-	console.log("IndexedDB commit, rollback and concurrent writers passed");
+	console.log(
+		"IndexedDB commit, rollback, concurrent writers and outbox recovery passed",
+	);
 } finally {
 	await cleanup.disposeAsync();
 }

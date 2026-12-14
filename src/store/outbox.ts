@@ -1,5 +1,27 @@
-import { Deferred, Effect, Exit, type Stream, SubscriptionRef } from "effect";
+import { Deferred, Effect, Exit, Stream, SubscriptionRef } from "effect";
+import {
+	deliveryOf,
+	isSurrealError,
+	isTransactionConflict,
+	SurrealDecodeError,
+} from "surrealdb";
+import { QueryDecodeError } from "../query/statement";
 import { decode, encode } from "./codec";
+import {
+	advance,
+	checkResolution,
+	claim,
+	type Envelope,
+	fresh,
+	issueFor,
+	type OutboxIssue,
+	type OutboxResolution,
+	type OutboxScope,
+	type Phase,
+	replace,
+	restore,
+	sameId,
+} from "./outbox-recovery";
 import type { OutboxStorage } from "./outbox-storage";
 import { setNow } from "./state";
 
@@ -19,13 +41,10 @@ export type OutboxOp = {
 	data?: Record<string, unknown>;
 };
 
-/** `storage`'s Promise, as an Effect that fails with what it rejects with. */
-const stored = <A>(call: () => Promise<A>): Effect.Effect<A, unknown> =>
-	Effect.tryPromise({ try: call, catch: (error) => error });
-
 /** What {@link Outbox} needs from the store that owns it. */
 export type OutboxDeps = {
 	storage: OutboxStorage;
+	outboxScope: OutboxScope;
 	/** A generated merge can remove fields or patch a nested object that CREATE requires. */
 	canFold?(table: string): boolean;
 	/**
@@ -35,6 +54,8 @@ export type OutboxDeps = {
 	send(op: OutboxOp): Effect.Effect<unknown, unknown> | PromiseLike<unknown>;
 	/** Called with the result of a write the database accepted, before it leaves the outbox. */
 	acknowledge(op: OutboxOp, row: unknown): void;
+	/** Re-validate a raw database readback and bind the resulting model. */
+	readback?(op: OutboxOp, row: unknown): unknown;
 	/** Whether an error means the write was refused, so that retrying cannot help. */
 	isPermanent(error: unknown): boolean;
 	/** Whether the connection is up. Without a signal, assumed to be. */
@@ -45,67 +66,86 @@ export type OutboxDeps = {
 	retry: { minMs: number; maxMs: number };
 };
 
-/** The outbox codec stores decoded operations. The store checks restored inputs again on send. */
-const readWrite = (payload: string) => decode(payload) as OutboxOp;
-
-type PendingWrite = {
-	readonly op: OutboxOp;
-	/** Values shown to subscribers and overlays never alias the write being sent. */
-	readonly view: OutboxOp;
-	stored: boolean;
-};
-
+type Waiter = Deferred.Deferred<unknown, unknown>;
 type Entry = {
 	seq: number;
-	write: PendingWrite;
-	inFlight: boolean;
-	/** The callers waiting for the write to settle. */
-	waiters: Deferred.Deferred<unknown, unknown>[];
+	row: Envelope;
+	payload: string;
+	view: OutboxOp;
+	waiters: Waiter[];
+	saving?: Promise<void>;
+	busy: boolean;
 };
 
-/**
- * Writes that have been made locally and not yet accepted by the database, in
- * order. A write stays here until the database accepts or refuses it:
- * a connection problem keeps it queued to be sent again, a refusal removes it
- * and rejects it.
- *
- * Where the table allows it, unsent updates to the same record are merged,
- * so editing a field a hundred times offline sends one write.
- */
+function write(row: Envelope, seq: number, payload = encode(row)): Entry {
+	return {
+		seq,
+		row,
+		payload,
+		view: decode(encode(row.operation)) as OutboxOp,
+		waiters: [],
+		busy: false,
+	};
+}
+
+function mayRetry(error: unknown): boolean {
+	const cause =
+		error instanceof DOMException && error.name === "TimeoutError"
+			? error.cause
+			: error;
+	return (
+		isTransactionConflict(cause) ||
+		(isSurrealError(cause) && deliveryOf(cause) === "never-sent")
+	);
+}
+
+const sameRecord = (op: OutboxOp, other: OutboxOp) =>
+	op.table === other.table && sameId(op.id, other.id);
+
+/** Writes are persisted before dispatch. Uncertain outcomes block the same
+ * record until reconciliation, even after a restart. */
 export class Outbox {
 	#entries: Entry[] = [];
 	#counter = 0;
-	/** The writes waiting to be sent: a new array whenever they change. */
-	readonly #state: SubscriptionRef.SubscriptionRef<readonly OutboxOp[]> =
-		Effect.runSync(
-			SubscriptionRef.make<readonly OutboxOp[]>(Object.freeze([])),
-		);
+	readonly #state = Effect.runSync(
+		SubscriptionRef.make<readonly OutboxOp[]>(Object.freeze([])),
+	);
 	readonly #listeners = new Set<() => void>();
-	#flushing = false;
+	readonly #scope: OutboxScope;
+	#running: Promise<void> | undefined;
+	#again = false;
+	#generation = 0;
 	#disposed = false;
 	#loaded = false;
-	/** Done once the writes of an earlier session have been loaded, or that failed. */
-	readonly #loading = Deferred.makeUnsafe<void, unknown>();
 	#timer: ReturnType<typeof setTimeout> | undefined;
 	#attempt = 0;
-	/** Resolves once the writes of an earlier session have been loaded. */
 	readonly ready: Promise<void>;
 
 	constructor(private readonly deps: OutboxDeps) {
-		this.ready = Effect.runPromise(Deferred.await(this.#loading));
-		Effect.runFork(this.#load());
+		if (
+			!deps.outboxScope?.key.trim() ||
+			typeof deps.outboxScope.current !== "function"
+		)
+			throw new Error(
+				"A stable outboxScope key and current owner are required",
+			);
+		this.#scope = { ...deps.outboxScope };
+		this.ready = this.#load();
 	}
 
-	/** The writes waiting to be sent, oldest first. The same array until it changes. */
+	#current(): boolean {
+		return this.#scope.current() === this.#scope.key;
+	}
+
 	getSnapshot = (): readonly OutboxOp[] =>
-		SubscriptionRef.getUnsafe(this.#state);
+		this.#current() ? SubscriptionRef.getUnsafe(this.#state) : empty;
 
-	/** The writes waiting to be sent, as a `Stream`: those now, then each change. */
 	get changes(): Stream.Stream<readonly OutboxOp[]> {
-		return SubscriptionRef.changes(this.#state);
+		return Stream.map(SubscriptionRef.changes(this.#state), (rows) =>
+			this.#current() ? rows : empty,
+		);
 	}
 
-	/** Subscribe to changes of the waiting writes. */
 	subscribe = (listener: () => void): (() => void) => {
 		this.#listeners.add(listener);
 		return () => {
@@ -113,264 +153,384 @@ export class Outbox {
 		};
 	};
 
-	/** The pending writes to one table, in the order they were made. */
 	forTable(table: string): OutboxOp[] {
 		return this.getSnapshot().filter((op) => op.table === table);
 	}
 
-	/**
-	 * Queue a write. Resolves with the stored record once the database accepted
-	 * it, and rejects if it refused it, or if the write cannot be stored.
-	 */
+	/** A snapshot for independent readback. The revision is a one-use decision. */
+	unresolved = (): readonly OutboxIssue[] =>
+		this.#current()
+			? this.#entries.flatMap((entry) => {
+					const issue =
+						entry.busy || entry.saving !== undefined
+							? undefined
+							: issueFor(entry.row);
+					return issue ? [issue] : [];
+				})
+			: [];
+
+	/** Resolve only the observed revision. Applications must establish non-delivery
+	 * independently before choosing to send an operation again. */
+	resolve = async (
+		issue: OutboxIssue,
+		result: OutboxResolution,
+	): Promise<void> => {
+		await this.ready;
+		const entry = this.#entries.find(
+			(e) => e.row.operationId === issue.operationId,
+		);
+		if (
+			!entry ||
+			entry.busy ||
+			entry.saving !== undefined ||
+			entry.row.revision !== issue.revision ||
+			!issueFor(entry.row)
+		)
+			throw new Error("Stale outbox resolution");
+		entry.busy = true;
+		try {
+			const changed = await claim(
+				this.deps.storage,
+				entry.row.operationId,
+				async () => {
+					if (!this.#current() || this.#disposed)
+						throw new Error("Outbox scope changed");
+					checkResolution(entry.row, result);
+					if (result.decision === "not-applied")
+						await this.#transition(entry, "retry");
+					else if (result.decision === "applied") {
+						const decoded = this.deps.readback
+							? this.deps.readback(entry.row.operation, result.row)
+							: result.row;
+						checkResolution(entry.row, { decision: "applied", row: decoded });
+						await this.#finish(entry, Exit.succeed(decoded));
+					} else
+						await this.#finish(
+							entry,
+							Exit.fail(new Error("Outbox write discarded")),
+						);
+					return true;
+				},
+			);
+			if (!changed) throw new Error("Outbox operation is still active");
+		} finally {
+			entry.busy = false;
+			this.#changed();
+		}
+		await this.flush();
+	};
+
 	enqueue(op: OutboxOp): Promise<unknown> {
 		return Effect.runPromise(this.enqueueEffect(op));
 	}
 
-	/** {@link enqueue}, as an Effect. */
 	enqueueEffect(op: OutboxOp): Effect.Effect<unknown, unknown> {
-		// Take ownership before waiting for an earlier session's writes. The codec
-		// preserves the same native values that a reload would reconstruct.
-		let payload: string;
+		let copy: OutboxOp;
 		try {
-			payload = encode(op);
+			copy = decode(encode(op)) as OutboxOp;
 		} catch (error) {
 			return Effect.fail(error);
 		}
-		return this.#loaded
-			? this.#append(payload)
-			: Effect.andThen(Deferred.await(this.#loading), () =>
-					this.#append(payload),
-				);
+		if (!this.#loaded)
+			return Effect.andThen(
+				Effect.tryPromise({ try: () => this.ready, catch: (error) => error }),
+				() => this.#append(copy),
+			);
+		return this.#append(copy);
 	}
 
-	#append(payload: string): Effect.Effect<unknown, unknown> {
+	#append(op: OutboxOp) {
+		if (this.#disposed || !this.#current())
+			return Effect.fail(new Error("Outbox scope changed"));
 		const waiter = Deferred.makeUnsafe<unknown, unknown>();
-		const op = readWrite(payload);
 		const target = this.#mergeTarget(op);
-		const previous = target?.write;
-		const next = previous
-			? { ...previous.op, data: { ...previous.op.data, ...op.data } }
-			: op;
-		if (previous) payload = encode(next);
-		const write = {
-			op: next,
-			view: readWrite(payload),
-			stored: false,
-		};
-		let entry: Entry;
-		if (target) {
-			target.write = write;
-			target.waiters.push(waiter);
-			entry = target;
-		} else {
-			entry = {
-				seq: ++this.#counter,
-				write,
-				inFlight: false,
-				waiters: [waiter],
-			};
-			this.#entries.push(entry);
-		}
-		// The write is visible straight away; it is stored before it is sent.
-		this.#changed();
-		Effect.runFork(
-			stored(() => this.deps.storage.put(entry.seq, payload)).pipe(
-				Effect.match({
-					onSuccess: () => {
-						write.stored = true;
-						this.deps.onWrite?.();
-						Effect.runFork(this.flushEffect);
-					},
-					onFailure: (error) => {
-						if (previous) {
-							entry.write = previous;
-							entry.waiters = entry.waiters.filter((w) => w !== waiter);
-						} else {
-							this.#entries = this.#entries.filter((e) => e !== entry);
-						}
-						this.#changed();
-						Deferred.doneUnsafe(waiter, Exit.fail(error));
-						Effect.runFork(this.flushEffect);
-					},
-				}),
-			),
+		const entry = target ?? write(fresh(op, this.#scope.key), ++this.#counter);
+		if (target)
+			entry.view = { ...entry.view, data: { ...entry.view.data, ...op.data } };
+		else this.#entries.push(entry);
+		entry.waiters.push(waiter);
+		const save = this.#save(entry, op, !!target).then(
+			() => {
+				this.#generation++;
+				if (entry.saving === save) delete entry.saving;
+				this.deps.onWrite?.();
+				void this.flush();
+			},
+			(error) => {
+				entry.waiters = entry.waiters.filter((w) => w !== waiter);
+				if (!target) this.#entries = this.#entries.filter((e) => e !== entry);
+				if (entry.saving === save) {
+					delete entry.saving;
+					entry.view = decode(encode(entry.row.operation)) as OutboxOp;
+				}
+				this.#changed();
+				Deferred.doneUnsafe(waiter, Exit.fail(error));
+				void this.flush();
+			},
 		);
+		entry.saving = save;
+		this.#changed();
 		return Deferred.await(waiter);
 	}
 
-	/**
-	 * The unsent write an update can be folded into: the latest write to the same
-	 * record, if it has not been sent and is not a delete. Writes to other
-	 * records in between do not matter, as each record is written in order.
-	 */
-	#mergeTarget(op: OutboxOp): Entry | undefined {
-		if (op.kind !== "update" || this.deps.canFold?.(op.table) === false)
-			return undefined;
-		for (let i = this.#entries.length - 1; i >= 0; i--) {
-			const entry = this.#entries[i] as Entry;
-			if (
-				entry.write.op.table !== op.table ||
-				!sameId(entry.write.op.id, op.id)
-			)
-				continue;
-			return entry.inFlight || entry.write.op.kind === "delete"
-				? undefined
-				: entry;
+	async #save(entry: Entry, op: OutboxOp, merge: boolean) {
+		const storage = this.deps.storage;
+		if (!merge) {
+			if (storage.append) entry.seq = await storage.append(entry.payload);
+			else await storage.put(entry.seq, entry.payload);
+			return;
 		}
-		return undefined;
+		if (entry.saving !== undefined) await entry.saving;
+		if (!this.#entries.includes(entry))
+			throw new Error("Earlier write was not stored");
+		const previous = entry.row.operation;
+		const next = { ...previous, data: { ...previous.data, ...op.data } };
+		await this.#transition(entry, "ready", next);
 	}
 
-	#load(): Effect.Effect<void> {
-		return stored(() => this.deps.storage.load()).pipe(
-			Effect.flatMap((stored) =>
-				Effect.try({
-					try: () => {
-						const sorted = [...stored].sort((a, b) => a.seq - b.seq);
-						this.#counter = sorted.at(-1)?.seq ?? 0;
-						this.#entries = sorted.map(({ seq, payload }) => ({
-							seq,
-							write: {
-								op: readWrite(payload),
-								view: readWrite(payload),
-								stored: true,
-							},
-							inFlight: false,
-							waiters: [],
-						}));
-						this.#loaded = true;
-						this.#changed();
-					},
-					catch: (error) => error,
-				}),
-			),
-			Effect.exit,
-			Effect.flatMap((exit) =>
-				Effect.sync(() => {
-					// The loaded writes start on their way before a write that waited for
-					// them is queued.
-					if (Exit.isSuccess(exit)) Effect.runFork(this.flushEffect);
-					Deferred.doneUnsafe(this.#loading, exit);
-				}),
-			),
+	#mergeTarget(op: OutboxOp) {
+		// A different tab may have appended a dependent write since our last
+		// snapshot. Keep multi-writer edits separate so none can jump the queue.
+		if (
+			op.kind !== "update" ||
+			this.deps.storage.withClaim ||
+			this.deps.canFold?.(op.table) === false
+		)
+			return;
+		const entry = this.#entries.findLast((e) =>
+			sameRecord(e.row.operation, op),
 		);
+		return entry &&
+			!entry.busy &&
+			entry.row.phase === "ready" &&
+			entry.row.operation.kind !== "delete"
+			? entry
+			: undefined;
 	}
 
-	#changed(): void {
-		setNow(this.#state, Object.freeze(this.#entries.map((e) => e.write.view)));
+	async #load() {
+		await this.#refresh();
+		this.#loaded = true;
+		this.#changed();
+		void this.flush();
+	}
+
+	async #read() {
+		const { storage } = this.deps;
+		const rows = await storage.load();
+		const saved = new Map<string, Entry>();
+		const positions = new Set<number>();
+		for (const { seq, payload } of rows) {
+			if (!Number.isSafeInteger(seq) || seq < 1 || positions.has(seq))
+				throw new Error("Invalid outbox sequence");
+			positions.add(seq);
+			this.#counter = Math.max(this.#counter, seq);
+			const row = restore(payload, this.#scope);
+			if (!row) continue;
+			if (saved.has(row.operationId))
+				throw new Error("Duplicate outbox operation");
+			let value = payload;
+			if (row.phase === "legacy" && encode(row) !== payload) {
+				value = encode(row);
+				await replace(storage, seq, payload, value);
+			}
+			saved.set(row.operationId, write(row, seq, value));
+		}
+		return saved;
+	}
+	async #refresh() {
+		const generation = this.#generation;
+		const saved = await this.#read();
+		// A concurrent append or resolution invalidates this entire view. A later
+		// pass will see both the new durable position and its predecessors.
+		if (generation !== this.#generation) {
+			this.#again = true;
+			return false;
+		}
+		const entries: Entry[] = [];
+		for (const local of this.#entries) {
+			const next = saved.get(local.row.operationId);
+			saved.delete(local.row.operationId);
+			if (
+				local.saving !== undefined ||
+				local.busy ||
+				local.payload === next?.payload
+			)
+				entries.push(local);
+			else if (next) entries.push({ ...next, waiters: local.waiters });
+			else
+				for (const waiter of local.waiters)
+					Deferred.doneUnsafe(
+						waiter,
+						Exit.fail(
+							new Error(
+								"Another owner settled the outbox write. Check its result.",
+							),
+						),
+					);
+		}
+		entries.push(...saved.values());
+		entries.sort((a, b) => a.seq - b.seq);
+		const changed =
+			entries.length !== this.#entries.length ||
+			entries.some((entry, i) => entry !== this.#entries[i]);
+		this.#entries = entries;
+		if (changed) this.#changed();
+		return true;
+	}
+
+	#changed() {
+		this.#generation++;
+		setNow(this.#state, Object.freeze(this.#entries.map((e) => e.view)));
 		for (const listener of [...this.#listeners]) listener();
 	}
 
-	/**
-	 * Send the waiting writes, oldest first, until one cannot be sent for want of
-	 * a connection. Safe to call at any time; only one run happens at once. Does
-	 * nothing once the outbox is disposed.
-	 */
-	flush(): Promise<void> {
-		return Effect.runPromise(this.flushEffect);
+	#online() {
+		return !this.#disposed && this.#current() && this.deps.isOnline();
 	}
 
-	/** {@link flush}, as an Effect. */
-	get flushEffect(): Effect.Effect<void> {
-		return Effect.suspend(() => {
-			if (this.#flushing || this.#disposed) return Effect.void;
-			this.#flushing = true;
-			clearTimeout(this.#timer);
-			this.#timer = undefined;
-			const sending: Effect.Effect<void> = Effect.suspend(() =>
-				!this.#disposed &&
-				this.#entries[0]?.write.stored &&
-				this.deps.isOnline()
-					? Effect.flatMap(this.#sendFirst(), (more) =>
-							more ? sending : Effect.void,
-						)
-					: Effect.void,
-			);
-			return Effect.ensuring(
-				sending,
-				Effect.sync(() => {
-					this.#flushing = false;
-				}),
-			);
-		});
-	}
-
-	/** Send the oldest write. Succeeds with whether to carry on with the next. */
-	#sendFirst(): Effect.Effect<boolean> {
-		return Effect.suspend(() => {
-			const entry = this.#entries[0] as Entry;
-			entry.inFlight = true;
-			const send = Effect.suspend(() => {
-				const sent = this.deps.send(entry.write.op);
-				return Effect.isEffect(sent)
-					? (sent as Effect.Effect<unknown, unknown>)
-					: Effect.tryPromise({ try: () => sent, catch: (error) => error });
+	/** Refresh shared storage and drain eligible writes. */
+	flush = (): Promise<void> => {
+		if (!this.#loaded || this.#disposed) return Promise.resolve();
+		if (this.#running !== undefined) {
+			this.#again = true;
+			return this.#running;
+		}
+		this.#running = this.#drain()
+			.catch(() => this.#scheduleRetry())
+			.finally(() => {
+				this.#running = undefined;
+				if (this.#again) void this.flush();
 			});
-			return send.pipe(
-				Effect.flatMap((row) =>
-					Effect.try({
-						try: () => {
-							this.deps.acknowledge(entry.write.op, row);
-							return row;
-						},
-						catch: (error) => error,
-					}),
-				),
-				Effect.matchEffect({
-					onSuccess: (row) =>
-						Effect.map(this.#finish(entry, Exit.succeed(row)), () => {
-							this.#attempt = 0;
-							return true;
-						}),
-					onFailure: (error) => {
-						entry.inFlight = false;
-						if (this.deps.isPermanent(error)) {
-							return Effect.as(this.#finish(entry, Exit.fail(error)), true);
-						}
-						this.#scheduleRetry();
-						return Effect.succeed(false);
-					},
-				}),
-			);
-		});
+		return this.#running;
+	};
+
+	get flushEffect(): Effect.Effect<void> {
+		return Effect.promise(this.flush);
 	}
 
-	#finish(
+	async #drain() {
+		this.#again = false;
+		if (!this.#online()) return;
+		clearTimeout(this.#timer);
+		this.#timer = undefined;
+		if (this.deps.storage.withClaim && !(await this.#refresh())) return;
+		const held: OutboxOp[] = [];
+		for (const entry of [...this.#entries]) {
+			if (!this.#online() || entry.saving !== undefined) break;
+			const op = entry.row.operation;
+			if (
+				entry.busy ||
+				(entry.row.phase !== "ready" && entry.row.phase !== "retry") ||
+				held.some((other) => sameRecord(op, other))
+			) {
+				held.push(op);
+				continue;
+			}
+			if (!(await this.#trySend(entry))) held.push(op);
+		}
+	}
+
+	async #trySend(entry: Entry) {
+		entry.busy = true;
+		try {
+			const sent = await claim(this.deps.storage, entry.row.operationId, () =>
+				this.#send(entry),
+			);
+			if (sent === undefined) this.#scheduleRetry();
+			return sent;
+		} finally {
+			entry.busy = false;
+			if (this.#entries.includes(entry) && issueFor(entry.row)) this.#changed();
+		}
+	}
+
+	async #transition(
 		entry: Entry,
-		outcome: Exit.Exit<unknown, unknown>,
-	): Effect.Effect<void> {
-		return Effect.suspend(() => {
-			this.#entries = this.#entries.filter((e) => e !== entry);
-			return Effect.map(
-				Effect.ignore(stored(() => this.deps.storage.remove(entry.seq))),
-				() => {
-					this.#changed();
-					for (const waiter of entry.waiters)
-						Deferred.doneUnsafe(waiter, outcome);
-				},
+		phase: Phase,
+		operation = entry.row.operation,
+	) {
+		const row = advance(entry.row, phase, operation);
+		const payload = encode(row);
+		await replace(this.deps.storage, entry.seq, entry.payload, payload);
+		entry.row = row;
+		entry.payload = payload;
+		this.#generation++;
+	}
+
+	async #send(entry: Entry) {
+		await this.#transition(entry, "sending");
+		if (!this.#online()) {
+			await this.#transition(entry, "retry");
+			return false;
+		}
+		let row: unknown;
+		try {
+			const result = this.deps.send(entry.row.operation);
+			row = await (Effect.isEffect(result)
+				? Effect.runPromise(result as Effect.Effect<unknown, unknown>)
+				: result);
+		} catch (error) {
+			if (
+				error instanceof SurrealDecodeError ||
+				error instanceof QueryDecodeError
+			)
+				await this.#transition(entry, "invalid-result");
+			else if (this.deps.isPermanent(error))
+				return this.#finish(entry, Exit.fail(error));
+			else if (mayRetry(error)) {
+				await this.#transition(entry, "retry");
+				this.#scheduleRetry();
+			} else await this.#transition(entry, "outcome-unknown");
+			return false;
+		}
+		this.#attempt = 0;
+		return this.#finish(entry, Exit.succeed(row));
+	}
+
+	async #finish(entry: Entry, outcome: Exit.Exit<unknown, unknown>) {
+		// Never clear the optimistic row or publish success before durable removal.
+		// A failed removal after a known answer still cannot authorize a replay.
+		if (
+			entry.row.phase !== "cleanup" &&
+			(entry.row.phase === "sending" || Exit.isSuccess(outcome))
+		)
+			await this.#transition(entry, "cleanup");
+		await replace(this.deps.storage, entry.seq, entry.payload, undefined);
+		this.#entries = this.#entries.filter((e) => e !== entry);
+		if (!this.#current())
+			outcome = Exit.fail(
+				new Error("Outbox scope changed before acknowledgement"),
 			);
-		});
+		if (Exit.isSuccess(outcome)) {
+			try {
+				this.deps.acknowledge(entry.row.operation, outcome.value);
+			} catch (error) {
+				outcome = Exit.fail(error);
+			}
+		}
+		this.#changed();
+		for (const waiter of entry.waiters) Deferred.doneUnsafe(waiter, outcome);
+		return true;
 	}
 
-	#scheduleRetry(): void {
-		if (this.#disposed) return;
+	#scheduleRetry() {
+		if (this.#disposed || this.#timer) return;
 		const { minMs, maxMs } = this.deps.retry;
-		const wait = Math.min(maxMs, minMs * 2 ** this.#attempt++);
-		this.#timer = setTimeout(() => {
-			this.#timer = undefined;
-			Effect.runFork(this.flushEffect);
-		}, wait);
+		this.#timer = setTimeout(
+			() => {
+				this.#timer = undefined;
+				void this.flush();
+			},
+			Math.min(maxMs, minMs * 2 ** this.#attempt++),
+		);
 	}
 
-	/**
-	 * Stop sending, for good. A write that is on its way still ends as the
-	 * database answers, but nothing is sent after it, and a failed one is not
-	 * tried again. Writes stay in storage and are sent when a store starts again.
-	 */
-	dispose(): void {
+	dispose() {
 		this.#disposed = true;
 		clearTimeout(this.#timer);
 		this.#timer = undefined;
 	}
 }
 
-const sameId = (a: unknown, b: unknown): boolean => encode(a) === encode(b);
+const empty: readonly OutboxOp[] = Object.freeze([]);
