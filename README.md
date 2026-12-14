@@ -1600,9 +1600,11 @@ const stop = await db
   .where((user) => user.age.gte(18))
   .subscribe((msg) => console.log(msg.action, msg.value));
 
-// later
-stop();
+// later, before closing the connection
+await stop.close();
 ```
+
+Calling `stop()` still begins cleanup synchronously. If you need to wait for cleanup, `stop.close()` can also be called after `stop()`. Pass an optional second callback to `subscribe` to receive registration gaps, stream completion, overflow and source failures separately from record changes.
 
 ### Reconnecting
 
@@ -1936,17 +1938,18 @@ const stop = open.subscribe(() => render(open.getSnapshot()));
 A snapshot is one of:
 
 - `{ status: "loading" }` until the first result arrives
-- `{ status: "success", data, stale }`, where `stale` is `true` while the connection is down
-- `{ status: "error", error }` if loading failed or the server killed the subscription. Call `open.refetch()` to try again.
+- `{ status: "success", data, stale }`, where `stale` signals that the data may have changed. See `reason` for a disconnect, registration gap or pending refresh. A failed refresh includes its `error`.
+- `{ status: "error", error }` if loading failed or live delivery ended. When available the last valid view remains in `data` with `stale: true`. Check `reason` for `killed`, `ended`, `source` or `overflow`. Call `open.refetch()` to try again.
 
 `getSnapshot()` returns the same object until something changes.
 
-- **Sharing.** Asking for the same query again returns the same store, so every component that shows it shares one live subscription. Two queries share a store when their text and the values they bind are equal: a `Set` and an array of the same items, or two byte arrays with different content, do not. An instance of a class that has no SurrealQL form of its own is compared by its class name only, so two instances of it with different data share a store. The store starts with its first subscriber and stops shortly after the last one leaves (`idleMs`, 100 ms by default), so a component that unmounts and mounts again straight away does not restart it.
-- **No lost changes.** The store registers the live query before it reads, and applies the notifications that arrived in the meantime on top of the result.
-- **Stores for a short scope.** A store listens to the connection and retries the writes it could not send until it is disposed. A store made for one request, or one test, should end with `store.dispose()`, which also stops every running query, subscribed or not. A write that is on its way ends as the database answers, but nothing is sent or retried after it, and the writes that are still waiting stay in their storage.
+- **Sharing.** Asking for the same query again returns the same store, so every component that shows it shares one live subscription. Queries on one installation share a view when the mode, text, bound values and optional sort function identity agree. For example, a `Set` and an array of the same items, or two byte arrays with different content, do not. An instance of a class that has no SurrealQL form of its own is compared by its class name only, so two instances of it with different data share a store. The store starts with its first subscriber and stops shortly after the last one leaves (`idleMs`, 100 ms by default), so a component that unmounts and mounts again straight away does not restart it.
+- **Snapshot order.** The store subscribes before reading. A notification during a read invalidates that answer and requests a fresh snapshot. Concurrent callers of `refetch()` share the active refresh.
+- **Installation lifetime.** Make a new store for each session, principal and client installation. Pass `{ lifetime: controller.signal }` and abort the controller before switching. This discards the previous view immediately, even on a quiet table. A stable `outboxScope` also guards read and publication boundaries but its `current()` function cannot notify idle subscribers by itself.
+- **Stores for a short scope.** A store listens to the connection and retries the writes it could not send until it is disposed. A store made for one request, or one test, should end with `await store.close()` before closing its client. This disposes the store and waits for pending live registrations and cleanup. `store.dispose()` starts that work synchronously. A write that is on its way ends as the database answers, but nothing is sent or retried after it, and the writes that are still waiting stay in their storage.
 - **Signing in first.** If the connection has to be authenticated before the store touches the database, pass `gate`, a function that returns a promise: `createStore(db, { gate: () => signIn() })`. The store calls it the first time something needs the connection (the first subscriber of a query, a write, or `refetch()`), never when the store is made, and not again once it has resolved. Until then it registers no live query, reads nothing and sends no write. A write made meanwhile is queued and shown at once, and a write kept in `storage` from an earlier session is sent after the gate resolves, not anonymously before it. A write kept in `storage` does not call the gate by itself: it waits for the first subscriber, write or `refetch()`. If the gate rejects, queries report the error and writes stay queued; the next write, `refetch()`, or subscriber of a query that is not running calls it again. A query that failed to start is started over by `refetch()` or by a new subscriber, which registers its live query and shows local writes again.
-- **Reconnects.** A live subscription does not replay the changes made while the connection was down. When it returns, the store reads the query again. Pass `{ connection }` to `createStore()` if your ORM is built on a session rather than on a `SurrealClient`, whose `statusChanges()` the store follows.
-- **Filtered queries.** SurrealDB sends no notification when an update makes a record stop matching a live query's `WHERE`, so a filtered result cannot be kept current from notifications alone. A query built with a callback (filter, order, limit, projection, `FETCH`) therefore subscribes to the whole table and runs again, after `debounceMs` (20 by default), whenever the table changes. A query without a callback applies each notification as it arrives, and takes an optional `sort` function.
+- **Reconnects.** A live subscription does not replay the changes made while the connection was down. The native client waits for the managed replacement registration’s GAP signal before refreshing, including when no records change. Pass `{ connection }` to `createStore()` if your ORM is built on a session rather than on a `SurrealClient`, whose `statusChanges()` the store follows.
+- **Filtered queries.** SurrealDB sends no notification when an update makes a record stop matching a live query's `WHERE`, so a filtered result cannot be kept current from notifications alone. A query built with a callback (filter, order, limit, projection, `FETCH`) therefore subscribes to the whole table and runs again, after `debounceMs` (20 by default), whenever the table changes. A query without a callback applies notifications directly unless the table fetches links by default. It accepts an optional `sort` function.
 
 ### Optimistic and offline writes
 
@@ -1992,9 +1995,7 @@ The store does not guess when it cannot be sure, and leaves the result as the da
 
 A record that left the result and is updated back to matching is not shown until the database reports it, because the client holds only the fields of the write, not the whole record.
 
-When the database accepts a write, a query that is not a plain filter (a projection, `LIMIT`, `START` or a callback filter) keeps the keys of its rows. The answer updates the fields a row already has and adds none, so a written field shows at once, a computed column keeps its last value until the query reads again, and a field the query did not select does not appear once the database has accepted the write. While the write is pending, the result shows every field the write sets, including one the query did not select, and that field goes when the database accepts the write. A field the query computes or fetches under the name of a stored field shows the stored value until the query reads again. A row of a projection that leaves out `id` belongs to no write, so a pending write leaves it as the database reported it until the query reads again.
-
-Known limitation: a field that a write clears to `NONE` is left out of the database's answer. A query that is not a plain filter (a projection that selects the field, `LIMIT`, `START`, `FETCH`, or a callback filter) then shows the field's old value from the moment the database accepts the write until the query reads again. The field is absent while the write is pending, and absent again once the query has read. A plain filter replaces its rows with the answer and is not affected.
+Acknowledging a write invalidates any filtered, ordered or projected result for that table, even if its live notification never arrives. Whole rows take the returned record, including the removal of an optional field cleared to `NONE`. For top-level object projections, the store follows plain selected field names through aliases. Computed values and fetched objects keep their last server shape until the refresh. Rows without an `id` cannot be matched to a write and stay distinct. During a pending write the optimistic view may still show fields outside the projection.
 
 By default pending writes are kept in memory, so they survive a dropped connection but not a reload. To keep them across reloads, pass an IndexedDB store, and wait for `store.ready` before relying on them:
 

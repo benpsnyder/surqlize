@@ -11,6 +11,7 @@ import {
 import { renderToString } from "vue/server-renderer";
 import { type LiveMessage, QueryStore } from "../../../src";
 import { provideStore, usePending, useQuery, useStore } from "../../../src/vue";
+import { recoverBinding } from "../../helpers/live-recovery";
 
 type Row = { id: string; n: number };
 
@@ -247,3 +248,10 @@ describe("provideStore and useStore", () => {
 		expect(String(error)).toContain("provideStore");
 	});
 });
+
+test("two readers recover one GAP burst across remount, then dispose", () =>
+	recoverBinding((store) => {
+		const scope = effectScope();
+		const refs = scope.run(() => [useQuery(store), useQuery(store)] as const);
+		return { snapshot: () => refs?.[0].value, unmount: () => scope.stop() };
+	}));

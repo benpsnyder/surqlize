@@ -9,6 +9,7 @@ import {
 	useQuery,
 	useStore,
 } from "../../../src/react";
+import { recoverBinding } from "../../helpers/live-recovery";
 
 // The test renderer announces its own deprecation on every use.
 const warn = console.error;
@@ -233,3 +234,25 @@ describe("StoreProvider and useStore", () => {
 		}
 	});
 });
+
+test("two readers recover one GAP burst across remount, then dispose", () =>
+	recoverBinding(
+		(store) => {
+			const { seen, Probe } = probe(() => [useQuery(store), useQuery(store)]);
+			const root = mount(createElement(StrictMode, null, createElement(Probe)));
+			return {
+				snapshot: () => last(seen)[0],
+				unmount: () =>
+					act(() => {
+						root.unmount();
+						renderer = undefined;
+					}),
+			};
+		},
+		async (work) => {
+			await act(async () => {
+				await work();
+				await Bun.sleep(10);
+			});
+		},
+	));

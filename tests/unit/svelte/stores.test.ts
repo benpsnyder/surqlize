@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { derived, get } from "svelte/store";
 import { type LiveMessage, QueryStore, type StoreSnapshot } from "../../../src";
 import { pendingStore, queryStore } from "../../../src/svelte";
+import { recoverBinding } from "../../helpers/live-recovery";
 
 type Row = { id: string; n: number };
 
@@ -150,4 +151,34 @@ describe("pendingStore", () => {
 	test("is empty without a store", () => {
 		expect(get(pendingStore(null))).toHaveLength(0);
 	});
+});
+
+test("two readers recover one GAP burst across remount, then dispose", () =>
+	recoverBinding((store) => {
+		let snapshot: unknown;
+		const off = queryStore(store).subscribe((v) => {
+			snapshot = v;
+		});
+		const other = queryStore(store).subscribe(() => {});
+		return {
+			snapshot: () => snapshot,
+			unmount: () => {
+				off();
+				other();
+			},
+		};
+	}));
+test("a synchronous change from the initial subscriber callback is visible", async () => {
+	const { store, send } = fake();
+	const keep = store.subscribe(() => {});
+	await wait();
+	const seen: number[] = [];
+	const off = queryStore(store).subscribe((s) => {
+		if (s.status !== "success") return;
+		seen.push(s.data[0]!.n);
+		if (seen.length === 1) send("UPDATE", { id: "a", n: 2 });
+	});
+	off();
+	keep();
+	expect(seen).toEqual([1, 2]);
 });

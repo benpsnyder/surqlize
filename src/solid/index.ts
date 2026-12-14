@@ -8,6 +8,7 @@ import {
 	useContext,
 } from "solid-js";
 import type { Orm } from "../schema/orm";
+import { followSnapshot } from "../store/follow";
 // Types only: this entry must not pull a second copy of the store into a bundle.
 import type {
 	OutboxOp,
@@ -90,8 +91,7 @@ export function createQuery<T>(
 		LOADING,
 		SKIPPED,
 		(q, set) => {
-			set(q.getSnapshot());
-			return q.subscribe(() => set(q.getSnapshot()));
+			return followSnapshot(q, set);
 		},
 	);
 }
@@ -108,8 +108,7 @@ export function createPending(
 		NO_OPS,
 		NO_OPS,
 		(s, set) => {
-			set(s.pending.getSnapshot());
-			return s.pending.subscribe(() => set(s.pending.getSnapshot()));
+			return followSnapshot(s.pending, set);
 		},
 	);
 }
