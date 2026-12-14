@@ -73,6 +73,8 @@ jobs:
       # the built package as a project that installs surqlize sees it.
       - name: Run TypeScript 7 type check
         run: bun run type-check:ts7
+      - name: Check strict consumers of the packed package
+        run: bun scripts/check-consumers.ts
 
   unit-tests:
     name: Unit Tests
