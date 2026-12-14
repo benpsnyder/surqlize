@@ -1,5 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { math, orm, t, table } from "surqlize";
+import {
+	math,
+	orm,
+	type QueryStatement,
+	type StandardSchemaV1,
+	t,
+	table,
+} from "surqlize";
 import { testClient } from "../client";
 
 const client = await testClient();
@@ -51,6 +58,21 @@ describe("split() row types", () => {
 		// @ts-expect-error the projected tag is a string, not an array
 		const whole: string[] = {} as Projected["tag"];
 		void whole;
+
+		const prepared = projected.prepare();
+		type Output = { tag: string; rating: number }[];
+		assertType<
+			Equal<
+				typeof prepared.decoder,
+				StandardSchemaV1<unknown, readonly [Output]>
+			>
+		>();
+		assertType<
+			Equal<ReturnType<typeof prepared.statement>, QueryStatement<Output>>
+		>();
+		// @ts-expect-error only the final alias is exposed
+		const original: keyof Projected = "tags";
+		void original;
 
 		expect(projected.toString()).toContain("tags AS tag");
 	});

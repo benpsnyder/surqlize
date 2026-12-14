@@ -5,9 +5,9 @@
  * API and `surqlize/effect`. A model inherits the table's `withFetch()`.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { ManagedRuntime } from "effect";
+import { Cause, Effect, Exit, ManagedRuntime } from "effect";
 import { BoundQuery, RecordId, Surreal } from "surrealdb";
-import { type HydrationInput, orm, t, table } from "../../src";
+import { createStore, type HydrationInput, orm, t, table } from "../../src";
 import { orm as effectOrm } from "../../src/effect";
 import {
 	connectSurreal,
@@ -106,6 +106,52 @@ describe("model helpers on the Promise API", () => {
 		expect(() => inside?.$orm).toThrow("completed or cancelled transaction");
 	});
 
+	test("aborting a callback transaction invalidates its models", async () => {
+		const { surreal } = getTestDb();
+		const signal = new AbortController();
+		const db = orm(surreal, team, members).withSignal(signal.signal);
+		let held: Member | undefined;
+		const pending = db.transaction(async (tx) => {
+			[held] = await tx.select("member");
+			signal.abort();
+		});
+		await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+		expect(held).toBeInstanceOf(Member);
+		expect(() => held!.$orm).toThrow("completed or cancelled transaction");
+	});
+
+	test("a live-only store update keeps the reading ORM and instance helpers", async () => {
+		const { surreal } = getTestDb();
+		const db = orm(surreal, team, members);
+		const store = createStore(db, { idleMs: 0 });
+		const query = store.query("member");
+		const wait = async (email: string) => {
+			const until = Date.now() + 5000;
+			while (Date.now() < until) {
+				const snapshot = query.getSnapshot();
+				if (snapshot.status === "success") {
+					const row = snapshot.data.find((m) => m.email === email);
+					if (row) return row;
+				}
+				await new Promise((resolve) => setTimeout(resolve, 10));
+			}
+			throw new Error("missing store update");
+		};
+		const stop = query.subscribe(() => {});
+		try {
+			await wait("ada@example.com");
+			await surreal.query('UPDATE member:ada SET email = "live@example.com"');
+			const updated = await wait("live@example.com");
+			expect(updated).toBeInstanceOf(Member);
+			expect(updated.$orm).toBe(db);
+			expect((await updated.select())[0]?.email).toBe("live@example.com");
+		} finally {
+			stop();
+			store.dispose();
+			await surreal.query('UPDATE member:ada SET email = "ada@example.com"');
+		}
+	});
+
 	test("a write takes the record's data, not its methods", async () => {
 		const db = orm(getTestDb().surreal, team, members);
 		const Members = db.model("member");
@@ -165,5 +211,52 @@ describe("model helpers on surqlize/effect", () => {
 		expect(renamed?.name).toBe("Ada Lovelace");
 		const [again] = await runtime.runPromise(db.execute(ada!.select()));
 		expect(again?.greeting).toBe("Hello, Ada Lovelace");
+	});
+
+	test("only the owning transaction promotes Effect models after commit", async () => {
+		const query = db.select("member");
+		const row = await runtime.runPromise(
+			db.transaction((tx) =>
+				Effect.gen(function* () {
+					const [provisional] = yield* db.execute(query, tx);
+					expect(Object.is(provisional!.$orm, db.builders)).toBe(false);
+					return provisional!;
+				}),
+			),
+		);
+		expect(Object.is(row.$orm, db.builders)).toBe(true);
+		expect((await runtime.runPromise(db.execute(row.select())))[0]?.id).toEqual(
+			row.id,
+		);
+	});
+
+	test("failure and interruption invalidate Effect models without changing their cause", async () => {
+		const marker = { _tag: "BodyFailure" } as const;
+		const query = db.select("member");
+		for (const interrupted of [false, true]) {
+			let held: Member | undefined;
+			const exit = await runtime.runPromise(
+				Effect.exit(
+					db.transaction((tx) =>
+						Effect.gen(function* () {
+							[held] = yield* db.execute(query, tx);
+							return yield* interrupted
+								? Effect.interrupt
+								: Effect.fail(marker);
+						}),
+					),
+				),
+			);
+			expect(Exit.isFailure(exit)).toBe(true);
+			if (Exit.isFailure(exit)) {
+				if (interrupted) expect(Cause.hasInterruptsOnly(exit.cause)).toBe(true);
+				else expect(Cause.squash(exit.cause)).toBe(marker);
+			}
+			expect(held).toBeInstanceOf(Member);
+			expect(() => held!.$orm).toThrow("completed or cancelled transaction");
+			expect(() => held!.select()).toThrow(
+				"completed or cancelled transaction",
+			);
+		}
 	});
 });

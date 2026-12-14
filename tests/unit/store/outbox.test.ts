@@ -1,8 +1,15 @@
 import { describe, expect, test } from "bun:test";
-import { Duration, RecordId, SurrealThrownError, Uuid } from "surrealdb";
+import {
+	Duration,
+	RecordId,
+	SurrealConnectionUnavailableError,
+	SurrealThrownError,
+	Uuid,
+} from "surrealdb";
 import { applyOverlay, memoryStorage, type OutboxOp } from "../../../src";
 import { decode, encode } from "../../../src/store/codec";
 import { Outbox } from "../../../src/store/outbox";
+import { outboxScope } from "../../helpers/outbox";
 
 const tick = (ms = 10) => new Promise((r) => setTimeout(r, ms));
 
@@ -17,6 +24,7 @@ function make(
 	const acked: OutboxOp[] = [];
 	const storage = options.storage ?? memoryStorage();
 	const outbox = new Outbox({
+		outboxScope,
 		storage,
 		send: async (op) => {
 			sent.push(op);
@@ -266,7 +274,8 @@ describe("Outbox", () => {
 		let attempts = 0;
 		const { outbox, sent } = make({
 			send: async () => {
-				if (++attempts < 3) throw new Error("socket closed");
+				if (++attempts < 3)
+					throw new SurrealConnectionUnavailableError({ reason: "closed" });
 				return { ok: true };
 			},
 		});
@@ -312,7 +321,7 @@ describe("Outbox", () => {
 		const { outbox, sent, storage } = make({
 			send: async () => {
 				await tick(30);
-				throw new Error("socket closed");
+				throw new SurrealConnectionUnavailableError({ reason: "closed" });
 			},
 		});
 		void outbox.enqueue(create("a")).catch(() => {});
@@ -349,6 +358,7 @@ describe("Outbox", () => {
 
 	test("a write that cannot be stored is rejected and not shown", async () => {
 		const storage = memoryStorage();
+		delete storage.append;
 		storage.put = async () => {
 			throw new Error("quota");
 		};

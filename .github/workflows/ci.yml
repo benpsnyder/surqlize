@@ -121,6 +121,9 @@ jobs:
       - name: Run unit tests
         run: bun run test:unit
 
+      - name: Check durable writes in Chromium workers
+        run: bun tests/browser/outbox-storage.ts
+
       - name: Check README examples
         run: bun run test:readme
 

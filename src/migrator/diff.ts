@@ -1,3 +1,4 @@
+import { OrmError } from "../error";
 import { computedFields, renderingOrmOver } from "../schema/ddl/computed";
 import {
 	type DefinableSchema,
@@ -10,8 +11,10 @@ import { defineEvent } from "../schema/ddl/event-ddl";
 import type { FlatField } from "../schema/ddl/flatten";
 import { flattenFields } from "../schema/ddl/flatten";
 import { defineIndex } from "../schema/ddl/index-ddl";
+import { requireLocalDefinitions } from "../schema/ddl/ownership";
 import { EdgeSchema } from "../schema/edge";
 import { canonicalise } from "./canonical";
+import { type ExistingRows, existingRowsDiff } from "./existing-rows";
 import type { CurrentSchema, CurrentTable } from "./introspect";
 import { redactSecrets, restoreStatement } from "./secrets";
 
@@ -62,6 +65,8 @@ export interface Diff {
 
 /** How to treat things in the database that the schema does not mention. */
 export interface DiffOptions {
+	/** Explicit 4.x phase. Review with plan and apply with migrate. */
+	existingRows?: ExistingRows;
 	/**
 	 * Drop tables and fields the schema no longer declares.
 	 *
@@ -85,9 +90,17 @@ export function diff(
 	current: CurrentSchema,
 	options: DiffOptions = {},
 ): Diff {
+	requireLocalDefinitions(definitions);
 	const drafts: Draft[] = [];
 	const schemas = definitions.filter(isTableSchema);
 	const entities = definitions.filter(isDatabaseEntity);
+	if (options.existingRows) {
+		const schema = schemas[0];
+		const stored = current.tables[options.existingRows.table];
+		if (!schema || !stored || definitions.length !== 1 || options.removeMissing)
+			throw new OrmError("Review one existing table without removeMissing");
+		return existingRowsDiff(schema, stored, options.existingRows);
+	}
 	const declared = new Set(schemas.map((s) => s.tb));
 	// A typed permission rule resolves record links against the declared tables,
 	// as `generateSchema` does against the ORM's, so both render the same text.
@@ -171,7 +184,7 @@ function diffTable(
 			kind: "table.modify",
 			target: schema.tb,
 			up: [defineTable(schema, { ...render, overwrite: true })],
-			down: [`${current.definition};`],
+			down: [overwriteStored(current.definition)],
 		});
 	}
 
@@ -263,7 +276,7 @@ function diffNamed<T extends { previousNames?: string[] }>(
 				kind: `${kind}.modify`,
 				target: name,
 				up: [define(name, spec, true)],
-				down: [`${existing};`],
+				down: [overwriteStored(existing)],
 			});
 		}
 	}
@@ -364,12 +377,21 @@ function diffFields(
 	return changes;
 }
 
-/**
- * A field's stored definition, to restore over the one a migration put in its
- * place: `DEFINE FIELD` fails on a field that exists, so it overwrites.
- */
+/** Only in-place changes still have an object to overwrite. A removed or
+ * renamed definition must be recreated with a plain DEFINE. */
 function overwriteStored(stored: string): string {
-	return `${stored.replace(/^DEFINE FIELD /i, "DEFINE FIELD OVERWRITE ")};`;
+	return restoreDefinition(stored).replace(
+		/^DEFINE (\w+) /i,
+		"DEFINE $1 OVERWRITE ",
+	);
+}
+
+/** INFO reports a config without its DEFINE CONFIG prefix. Hidden access
+ * definitions still go through the ordinary irreversible marker. */
+function restoreDefinition(stored: string): string {
+	return restoreStatement(
+		/^(?:GRAPHQL|API)\b/i.test(stored) ? `DEFINE CONFIG ${stored}` : stored,
+	);
 }
 
 /**
@@ -547,6 +569,17 @@ function removedAfterTables(entity: DatabaseEntity): boolean {
 	return entity.kind === "analyzer";
 }
 
+/** The text definition has the start and batch size. It cannot resume the counter. */
+export const sequenceRollback =
+	"-- A sequence counter cannot be recovered from INFO.";
+
+function keepSequence(entity: DatabaseEntity, name: string) {
+	if (entity.kind === "sequence")
+		throw new OrmError(
+			`Cannot automatically change, rename or remove sequence ${name}. Its current counter is unavailable. Keep its definition unchanged.`,
+		);
+}
+
 /**
  * Compare one database-level definition against what the database has.
  *
@@ -563,6 +596,7 @@ function diffEntity(
 		const oldName = entity.previousNames?.find((previous) => stored[previous]);
 
 		if (oldName) {
+			keepSequence(entity, oldName);
 			const target = `${entity.kind} ${oldName} -> ${entity.name}`;
 
 			// The new name is defined first, so an index can move to it, and the
@@ -592,7 +626,7 @@ function diffEntity(
 					kind: "entity.modify",
 					target,
 					up: [entity.define(), removeNamed(entity, oldName)],
-					down: [restoreStatement(stored[oldName] ?? ""), entity.remove()],
+					down: [restoreDefinition(stored[oldName] ?? ""), entity.remove()],
 				},
 			};
 		}
@@ -602,7 +636,7 @@ function diffEntity(
 				kind: "entity.create",
 				target: `${entity.kind} ${entity.name}`,
 				up: [entity.define()],
-				down: [entity.remove()],
+				down: [entity.kind === "sequence" ? sequenceRollback : entity.remove()],
 			},
 		};
 	}
@@ -614,13 +648,14 @@ function diffEntity(
 	// access backed by a published key set both compare fine.
 	if (entity.opaque) return null;
 	if (same(entity.define(), existing)) return null;
+	keepSequence(entity, entity.name);
 
 	return {
 		change: {
 			kind: "entity.modify",
 			target: `${entity.kind} ${entity.name}`,
 			up: [entity.define({ overwrite: true })],
-			down: [restoreStatement(existing)],
+			down: [overwriteStored(existing)],
 		},
 	};
 }
@@ -643,12 +678,13 @@ function removeUndeclaredEntities(
 
 		for (const [name, existing] of Object.entries(stored)) {
 			if (seen.get(kind)?.has(name)) continue;
+			keepSequence(entity, name);
 
 			when.push({
 				kind: "entity.remove",
 				target: `${kind} ${name}`,
 				up: [removeNamed(entity, name)],
-				down: [restoreStatement(existing)],
+				down: [restoreDefinition(existing)],
 			});
 		}
 	}

@@ -22,6 +22,28 @@ Measured against **SurrealDB 3.2.0** — 57 definition probes:
 
 ---
 
+## Compatibility check through 4.0.2
+
+The original 57 definitions produced the same 45 changes and 12 refusals on
+3.0.5, 3.1.6, 3.2.6 and 3.3.5. SurrealDB 4.0.2 returned 44 changes and
+13 errors over both HTTP and WebSocket. Its embedded engine gave the same
+counts. The historical script deliberately retains its 3.2.0 expectations,
+so it reports one difference on 4.0.2.
+
+The additional error is the single-column `FULLTEXT` definition without an
+analyzer. The index is already present in `INFO FOR TABLE` when the server
+reports the missing default analyzer `like`. Inspect the catalog before
+repeating a failed operation. Surqlize requires an explicit analyzer.
+
+The text form of `INFO FOR DB` omitted the next sequence number on every
+line. After issuing 10 and 11, `INFO FOR DB STRUCTURE` exposed `resume: 12`
+on 3.2.6, 3.3.5 and 4.0.2, including the embedded 4.0.2 engine. The field
+was absent on 3.0.5 and 3.1.6. Both batch sizes tested, 1 and 1000, gave
+these results. Redefining only the batch size restarted the counter on
+3.2.6, 3.3.5 and 4.0.2. Removing and recreating a sequence restarted it on
+all five lines.
+See [the sequence upgrade guidance](MIGRATING.md#preserve-issued-sequence-numbers).
+
 ## The one thing to fix
 
 **`INFO FOR …` does not round-trip.** What it returns is not a set of statements that
@@ -210,9 +232,10 @@ another thing a tool learns by trying.
 
 ### A sequence's current value `[workaround]`
 
-`INFO FOR DB` reports a sequence's `start` and `batch`, never where the counter has
-reached. A sequence therefore cannot be recreated, and cannot be safely renamed — dropping
-and redefining silently restarts it. Surqlize refuses to rename sequences for this reason.
+The definition returned by `INFO FOR DB` reports a sequence's `start` and
+`batch`. Reusing that text to recreate the sequence restarts the counter.
+The separate structured output varies by version as described above.
+Surqlize refuses to rename existing sequences for this reason.
 
 ### Secrets, inconsistently `[workaround]`
 

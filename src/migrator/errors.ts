@@ -104,3 +104,21 @@ export const attempt = <A>(work: () => A): Effect.Effect<A, MigratorOrmError> =>
 				: Effect.die(error);
 		}
 	});
+
+/** The full client can report the engine version. A query-only port cannot. */
+function hasVersion(
+	connection: QueryConnection,
+): connection is QueryConnection & {
+	readonly version: () => PromiseLike<unknown>;
+} {
+	return "version" in connection && typeof connection.version === "function";
+}
+
+export const serverVersion = (connection: QueryConnection) =>
+	Effect.suspend(() => {
+		if (!hasVersion(connection)) return Effect.succeed(undefined);
+		return Effect.tryPromise({
+			try: () => connection.version(),
+			catch: (error) => error as CallFailure,
+		}).pipe(Effect.map((v) => (typeof v === "string" ? v : undefined)));
+	});

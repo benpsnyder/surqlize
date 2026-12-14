@@ -18,6 +18,7 @@ import {
 } from "surrealdb";
 import type { CallOptions } from "surrealdb/promise";
 import { OrmError } from "../error.ts";
+import { bindModelContexts } from "../schema/model.ts";
 import type { Orm } from "../schema/orm.ts";
 import { type AbstractType, ObjectType, type RecordType } from "../types";
 import { type Actionable, actionable } from "../utils/actionable.ts";
@@ -511,7 +512,7 @@ export class LiveQuery<
 			// A polymorphic link (`t.record(["a", "b"])`) carries an array here.
 			this.tb = (subject[__type] as RecordType<T>).tb;
 		} else {
-			this.tb = String((subject as RecordId<T>).table) as T;
+			this.tb = (subject as RecordId<T>).table.name;
 		}
 
 		// The relations the table fetches by default (`table.withFetch()`).
@@ -779,7 +780,10 @@ export class LiveQuery<
 	 */
 	decodeValue(raw: unknown): V {
 		if (this._diff) return raw as V;
-		return this.entry.parse(raw) as V;
+		const entry = this.entry;
+		const value = entry.parse(raw) as V;
+		bindModelContexts(value, entry, this[__ctx].orm);
+		return value;
 	}
 
 	/**

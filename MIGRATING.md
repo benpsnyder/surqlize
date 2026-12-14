@@ -1,14 +1,108 @@
 # Migrating from surqlize 0.1 to 1.0
 
-This guide is for a project that uses surqlize 0.1 on the `surrealdb` 2.x SDK and moves to surqlize 1.0, which runs on the `surrealdb` 3.0 SDK (`3.0.0-alpha.8`). surqlize 1.0 is in alpha. It is a proposal on a fork, not a SurrealDB release.
+This guide is for a project that uses surqlize 0.1 on the `surrealdb` 2.x SDK and moves to surqlize 1.0, which runs on the `surrealdb` 3.0 SDK (`3.0.0-alpha.10`). surqlize 1.0 is in alpha. It is a proposal on a fork, not a SurrealDB release.
 
 The schema (`table`, `edge`, `t.*`) and the query builder (`db.select()`, `db.create()`, `.where()`, `.return()` and the rest) work as they did. What changes is the connection you give `orm()`, and the parts of surqlize that touch the SDK. Each section below names one change, with a "Before" (surqlize 0.1 on `surrealdb` 2.x) and an "After" (surqlize 1.0 on `surrealdb` 3.0).
 
-This guide covers what surqlize users meet. For every 2.x call of the SDK itself and its 3.0 form, see [the SDK's MIGRATING.md](https://github.com/benpsnyder/surrealdb.js/blob/v3-effect-alpha.8/MIGRATING.md).
+This guide covers what surqlize users meet. For every 2.x call of the SDK itself and its 3.0 form, see [the SDK's MIGRATING.md](https://github.com/benpsnyder/surrealdb.js/blob/v3-effect-alpha.10/MIGRATING.md).
+
+## From 1.0.0-alpha.6
+
+Install one SDK alpha.10 instance. When using Kit, regenerate the contracts and the manifest with rc.9. The optional adapter marks imported tables as externally managed. Apply their definitions through Kit. To transfer ownership, review the complete document with `handoffSchema` and test both owners separately on fresh databases. Any reported loss stops conversion. See the [standalone application](examples/checked-store/README.md).
+
+For a Kit-owned transaction use `db.transactionWith(kitTransaction, body)`. Use `tx.run(query)` inside the body for ORM models. A model statement prepared against the parent can no longer be executed on a different transaction. The protocol binder can return a service-free Effect to check scope. Direct callers that inspected `statement.bind().value` must narrow the result or execute the statement through its owner. Plain projections remain composable.
+
+A provisional model can build a query, but that query must run through the current scope. Wait for an acknowledged commit before using the model on the parent. Discard models from canceled, interrupted, superseded and uncertain attempts. An unknown outcome requires an independent read before any retry.
+
+## Pending writes from alpha.6 and earlier
+
+Before opening a persistent queue, stop every older tab or writer, back up the queue and database together and verify the original owner. The old records lack delivery information. Treat each one as possibly committed.
+
+1. Choose a stable, non-secret scope key for the server, namespace, database and owner. Supply `outboxScope: { key, current, legacy: "review" }` alongside `storage` only after checking ownership. A queue with mixed or unknown owners requires manual separation first. Without this opt-in, `store.ready` rejects on an unscoped record. No automatic send occurs.
+2. Await `store.ready`. Each adopted operation has a durable ID and revision. Remove the legacy option after conversion. Reopening the queue retains the same outstanding decisions. A new scope cannot claim a converted entry.
+3. Inspect `store.pending.unresolved()` and [resolve each operation](README.md#optimistic-and-offline-writes) against independent evidence. Preserve current rows, including edits made since the first request. A missing reply alone never authorizes another write. Keep other writers quiescent while proving that a write was never applied.
+4. Before reverting the code, settle every pending write, verify the final effects independently and retain a compatible backup. Older code cannot read the version-two envelopes. Do not hand an unsettled queue to a prior reader.
+
+### Record identity during reconciliation
+
+Use the unescaped table name when defining a table. An SDK `RecordId`
+carries that name in `id.table.name`. Its printed form can include quoting.
+Before adopting an older queue, check any nested record links to tables
+that need quoting against the original writes. Earlier writers could store
+the printed table spelling. If the stored key is ambiguous, retain the
+backup and reconcile it independently before dispatch.
+
+A pending edit to `task:1` blocks the same record whether the application
+used `1n` or `1`. The string `"1"` remains a different key. Use `bigint`
+for large integers to preserve every digit. Normalization for comparison
+cannot recover precision already lost by a JavaScript number. The same
+rule applies inside tuple and object keys. A date and an SDK datetime
+match only at the same instant, including nanoseconds. This comparison
+does not rewrite the submitted values.
+
+## Migration history from alpha.6 and earlier
+
+**Back up the database and test a restore before upgrading the migration writer.** Older versions select an inverse by a millisecond timestamp. If two applications share a timestamp, or the clock moves backwards, an older client can reverse the wrong migration and remove a populated table. An earlier client can also show a preview and execute a different change after confirmation.
+
+Use a single writer version for each database. Stop older writers before the first new change. Each new entry records its application order and a checksum covering its timestamp, position, forward text and inverse. The checksums detect accidental changes. Restrict write access to migration history to the migration owner. History contains a reserved `_migrations:__surqlize_head` record. Read entries with `applied()` or the CLI status command. Keep the marker and the entries together when making a backup.
+
+The new writer can extend an unambiguous older history. It stops on tied legacy timestamps, an invalid position or a history that no longer matches its marker. The time order of multiple legacy entries alone cannot prove which change came last. Automatic undo stops at that boundary. Compare the applied changes, catalog and populated rows against a verified backup and the original change records. Rehearse recovery on a copy. Guessing an order from record ids can remove data.
+
+To approve exactly what you reviewed, pass the result of `plan` as the final argument to `migrate(client, definitions, options, preview)` or the selected history entry to `rollback(client, entry)`. The Effect equivalents are `Migrator.migrate(definitions, options, preview)` and `Migrator.rollback(entry)`. The CLI does this for its previews. A changed selection requires a new preview. Keep other schema tools idle while applying changes. The shared revision coordinates cooperating migration writers.
+
+If the connection closes during a migration or undo, the database may have committed the change. Reconnect and check the schema, history and affected rows before deciding what to do. Reinstalling an old package cannot restore a database. To go back to an old writer, restore the compatible database backup, code, generated files and lockfile together, then reconcile later writes.
+
+### Preserve issued sequence numbers
+
+Keep each existing sequence's name, `BATCH` and `START` unchanged. The textual definition returned by `INFO FOR DB` contains the starting value and batch size. It omits the next number. Some releases expose a separate `resume` value in `INFO FOR DB STRUCTURE`. The migration history has no portable way to restore that value. Changing the definition or recreating it can issue a number that was already used. Planning now refuses automatic changes, renames and removals of existing sequences, including removals requested with `removeMissing`.
+
+You can still add a sequence. Put it in its own migration if you will need to undo other changes independently. Rollback stops before running any inverse that would remove or recreate a sequence, including older recorded instructions. If a change is necessary, stop writers, verify the last issued numbers against an independent record, and rehearse the change on a restored copy. Verify that the next issued number exceeds all previous ones before resuming writes.
+
+In-place changes now record an inverse that overwrites only the changed definition. Removed and renamed definitions still use plain creation for the old name. Existing history is left intact. Preview older inverses and verify them on a copy before applying them.
+
+### Renaming a populated string field on 4.x
+
+On a populated SCHEMAFULL table, a new required field needs an existing-row migration. Use the following narrow path for one required string, optionally protected by one synchronous unique index. Declare the destination with `.was("username")`. Keep the table and grants unchanged. Other fields, custom grants, events, a differently shaped index or an unsupported conversion need a separate authored migration.
+
+Stop application writers, back up and verify a restore first. Run each phase separately with its own preview. For example, start the copy with the following options.
+
+```ts
+import { t, table } from "surqlize";
+import { plan, migrate } from "surqlize/migrate";
+
+const account = table("account", { displayName: t.string().was("username") });
+const copy = {
+  existingRows: {
+    kind: "rename-string", table: "account",
+    from: "username", to: "displayName", phase: "copy",
+  },
+} as const;
+const preview = await plan(client, [account], copy);
+// Inspect preview.up and preview.down and confirm the database and history.
+await migrate(client, [account], copy, preview);
+```
+
+1. The `copy` phase creates the required field, fills it from the old one and checks equality before committing. The original field and index remain available. A transient empty string only exists inside the transaction.
+2. If the table has a unique index, declare that index on the target and review a new `repoint` plan. The server builds the index from committed values. Verify that a duplicate is still refused.
+3. The `retire` plan checks both columns again before removing the original. Verify values and permissions on a second session and require an empty follow-up plan. Roll back in reverse order using the reviewed history entries.
+
+Between steps and after each reversal, observe `(INFO FOR TABLE account).migrations.progress` until it is absent. Recheck the populated rows and index before proceeding. A conflict requires a fresh review. A missing reply requires checking the actual history and catalog first. Never run individual statements from a preview manually. The public migration call keeps the rewrite, guard checks and history update together. On 3.x use the normal rename path. The 4.x option requires an identified server version.
+
+### Changing a full-text analyzer
+
+Pause other writers while changing the schema. On a populated table, changing an analyzer under its existing name can change tokenization while the old search terms remain indexed. Use a new analyzer name. On 3.x a synchronous index build can only see a previously committed analyzer. A background build can report success before the index works.
+
+For a populated 3.x table, use three separately reviewed migrations, each with a complete definition of the objects you intend to keep.
+
+1. Declare the new analyzer alongside the old one. Leave the index on the old analyzer.
+2. Switch the index to the new analyzer while both exist. On 3.0.5, or when using a query-only connection that cannot report a version, give the index a new name and supply the previous name through `previousNames`. An in-place rebuild on that version can leave different search results after a failed change. Verify searches using existing mixed-case text and compare the rows and index definitions.
+3. Retire the old analyzer only after the new index works. Reverse the three steps in the opposite order to go back.
+
+On 4.0.2 a populated index can switch to a new analyzer in one transaction. The migrator checks both directions and rechecks any required empty table inside the write transaction. If an older migration needs an unavailable analyzer during reversal, stop and verify recovery on a populated copy before proceeding.
 
 ## From 1.0.0-alpha.5
 
-Upgrade the SDK and ORM together. Use SDK alpha.8 with this version of the ORM and regenerate any Kit modules with rc.8. Keep the previous lockfile and generated modules together if you need to return to alpha.5 and SDK alpha.7. Import the ORM and the optional adapter as ES modules so they share class identities.
+Upgrade the SDK and ORM together. Install SDK alpha.10 with this version of the ORM and regenerate any Kit modules with rc.9. Keep the previous lockfile and generated modules together if you need to return to alpha.5 and SDK alpha.7. Import the ORM and the optional adapter as ES modules so they share class identities.
 
 **Function calls.** A native function call belongs to a session. The server can execute a native call outside a transaction even when the call carries a transaction id. Replace a transaction's `tx.run(greet, [name])` with a typed statement or a query bound to that transaction. For example, with `surql` from `surrealdb`, use ``await tx.surreal.query(surql`RETURN fn::greet(${name})`)`` inside a Promise transaction. For an Effect transaction, use ``yield* tx.query(surql`RETURN fn::greet(${name})`)``. The query returns one result per statement. An old JavaScript call to the transaction method is refused before dispatch. A session can still call `db.run(greet, [name])`.
 
@@ -20,13 +114,13 @@ Upgrade the SDK and ORM together. Use SDK alpha.8 with this version of the ORM a
 
 **Projection order.** Call `fetch("author")` before `return(post => ({ writer: post.author }))`. The builder resolves the requested link under its output alias. If you project first, the callback has already committed to the record id type. The reverse order now fails at construction.
 
-**Stored writes.** A generated create that omits a server default preserves the existing default on replay. A repeated operation can still trigger an update event. If an answer is missing, reconcile the committed state independently. The outbox now preserves SDK DateTime values at nanosecond precision. Older readers cannot decode those entries. Before reverting, retain a backup and settle or reconcile pending writes with the new reader. Never delete an unsettled queue or treat changing dependencies as a data restore.
+**Stored writes.** A generated create that omits a server default preserves the existing default on an upsert. A repeated operation can still trigger an update event. If an answer is missing, reconcile the committed state independently. The outbox now preserves SDK DateTime values at nanosecond precision. Older readers cannot decode those entries. Before reverting, retain a backup and settle or reconcile pending writes with the new reader. Never delete an unsettled queue or treat changing dependencies as a data restore.
 
 ## Installing
 
-The examples target the alpha.6 package once tagged. Use TypeScript 5.9 or later with strict checking. The SDK already requires that floor. Projects using 5.0 through 5.8 must upgrade their compiler. The alpha.5 fix for TS5114 lets TypeScript 7.1 check both entry points with `skipLibCheck: false`. Keep one installed copy each of the SDK and Effect. For generated tables use the matching `effect-surrealkit` rc.8 emitter and regenerate both the code and its manifest from the original schema document.
+The examples target the alpha.7 package once tagged. Use TypeScript 5.9 or later with strict checking. The SDK already requires that floor. Projects using 5.0 through 5.8 must upgrade their compiler. The alpha.5 fix for TS5114 lets TypeScript 7.1 check both entry points with `skipLibCheck: false`. Keep one installed copy each of the SDK and Effect. For generated tables use the matching `effect-surrealkit` rc.9 emitter and regenerate both the code and its manifest from the original schema document.
 
-The `surrealdb` 3.0 SDK is not on npm. Install it, and surqlize, from git package refs. Each holds the built package, so nothing is built on install. surqlize's tags have the form `surqlize-<version>`, such as `surqlize-1.0.0-alpha.6`. `effect` 4 is a peer of the SDK and of surqlize, so install it too.
+The `surrealdb` 3.0 SDK is not on npm. Install it, and surqlize, from git package refs. Each holds the built package, so nothing is built on install. surqlize's tags have the form `surqlize-<version>`, such as `surqlize-1.0.0-alpha.7`. `effect` 4 is a peer of the SDK and of surqlize, so install it too.
 
 Before:
 
@@ -42,8 +136,8 @@ Before:
 After:
 
 ```bash
-bun add surqlize@github:benpsnyder/surqlize#surqlize-1.0.0-alpha.6 \
-  surrealdb@github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.8 \
+bun add surqlize@github:benpsnyder/surqlize#surqlize-1.0.0-alpha.7 \
+  surrealdb@github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.10 \
   effect@^4.1.7
 ```
 
@@ -51,8 +145,8 @@ bun add surqlize@github:benpsnyder/surqlize#surqlize-1.0.0-alpha.6 \
 {
   "dependencies": {
     "effect": "^4.1.7",
-    "surqlize": "github:benpsnyder/surqlize#surqlize-1.0.0-alpha.6",
-    "surrealdb": "github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.8"
+    "surqlize": "github:benpsnyder/surqlize#surqlize-1.0.0-alpha.7",
+    "surrealdb": "github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.10"
   }
 }
 ```

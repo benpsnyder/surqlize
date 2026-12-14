@@ -367,6 +367,22 @@ export function createModelTransactionLifecycle(
 	return { parent, state: "active", contexts: new Set() };
 }
 
+/** A model can also be decoded by a prepared query after the handle ended. */
+export function registerTransactionModel(
+	lifecycle: ModelTransactionLifecycle,
+	context: ModelRuntimeContext,
+): void {
+	if (lifecycle.state === "active") {
+		context.lifecycle = lifecycle;
+		lifecycle.contexts.add(context);
+	} else if (lifecycle.state === "committed") {
+		context.orm = lifecycle.parent;
+	} else {
+		context.orm = undefined;
+		context.invalid = true;
+	}
+}
+
 /** The transaction committed: its records now query through its parent ORM. */
 export function commitModelTransactionLifecycle(
 	lifecycle: ModelTransactionLifecycle,
@@ -437,7 +453,7 @@ function modelContextFor<O extends UnboundOrm = UnboundOrm>(
 
 function modelId(record: object, tb: string): RecordId {
 	const id = (record as { id?: unknown }).id;
-	if (!(id instanceof RecordId) || String(id.table) !== tb) {
+	if (!(id instanceof RecordId) || id.table.name !== tb) {
 		throw new OrmError("Model record has no valid record ID for its table");
 	}
 	return id;
@@ -491,6 +507,29 @@ export function createModelClass<S extends ModelSchema>() {
 /** True for classes that inherit the model instance helpers. */
 export function usesModelBase(model: ModelClass): boolean {
 	return model.prototype instanceof ModelBase;
+}
+
+/** Whether decoding can create ORM-bound records, including fetched links. */
+export function hasModel(
+	type: AbstractType,
+	seen = new Set<AbstractType>(),
+): boolean {
+	if (seen.has(type)) return false;
+	seen.add(type);
+	if (MODEL_SCHEMA in type) return true;
+	if (type instanceof ObjectTypeClass)
+		return Object.values<AbstractType>(type.schema).some((field) =>
+			hasModel(field, seen),
+		);
+	if (type instanceof OptionTypeClass || type instanceof SetTypeClass)
+		return hasModel(type.schema, seen);
+	if (type instanceof ArrayTypeClass || type instanceof UnionTypeClass) {
+		const inner = type.schema;
+		return Array.isArray(inner)
+			? inner.some((field) => hasModel(field, seen))
+			: hasModel(inner, seen);
+	}
+	return false;
 }
 
 /**

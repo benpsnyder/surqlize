@@ -1,6 +1,6 @@
 {
 	"name": "surqlize",
-	"version": "1.0.0-alpha.6",
+	"version": "1.0.0-alpha.7",
 	"description": "A type-safe TypeScript ORM for SurrealDB",
 	"type": "module",
 	"repository": {
@@ -68,19 +68,19 @@
 	"license": "Apache-2.0",
 	"devDependencies": {
 		"@biomejs/biome": "^2.3.15",
-		"@surrealdb/node": "github:benpsnyder/surrealdb.js#surrealdb-node-4.0.0-10bc4159c9b9",
+		"@surrealdb/node": "github:benpsnyder/surrealdb.js#surrealdb-node-4.1.0",
 		"@surrealdb/node-native": "4.0.2",
 		"@types/bun": "latest",
 		"@types/react": "^19.0.0",
 		"@types/react-dom": "^19.0.0",
 		"@types/react-test-renderer": "^19.0.0",
 		"effect": "4.2.1",
-		"effect-surrealkit": "github:benpsnyder/surrealkit#effect-surrealkit-1.0.0-rc.8",
+		"effect-surrealkit": "github:benpsnyder/surrealkit#effect-surrealkit-1.0.0-rc.9",
 		"react": "^19.0.0",
 		"react-dom": "^19.0.0",
 		"react-test-renderer": "^19.0.0",
 		"solid-js": "^1.8.0",
-		"surrealdb": "github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.8",
+		"surrealdb": "github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.10",
 		"svelte": "^5.0.0",
 		"tsup": "^8.5.1",
 		"typescript": "5.9.3",
@@ -89,10 +89,10 @@
 	},
 	"peerDependencies": {
 		"effect": "^4.1.7",
-		"effect-surrealkit": "^1.0.0-rc.8",
+		"effect-surrealkit": "^1.0.0-rc.9",
 		"react": "^18.0.0 || ^19.0.0",
 		"solid-js": "^1.8.0",
-		"surrealdb": "^3.0.0-alpha.8",
+		"surrealdb": "^3.0.0-alpha.10",
 		"typescript": "^5.9.0 || ^6.0.0 || ^7.0.0 || 7.1.0-beta",
 		"vue": "^3.3.0"
 	},
@@ -133,6 +133,6 @@
 		"surqlize": "./dist/cli.js"
 	},
 	"overrides": {
-		"surrealdb": "github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.8"
+		"surrealdb": "github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.10"
 	}
 }

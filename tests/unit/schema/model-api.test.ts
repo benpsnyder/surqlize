@@ -300,6 +300,36 @@ describe("ORM-bound model API", () => {
 		);
 	});
 
+	test("live rows bind the model and fetched models to the reading ORM", () => {
+		const { db, rawUser } = createDb();
+		const profile = { id: rawUser.profile, name: "Countess" };
+		const row = db
+			.live("user")
+			.fetch("profile")
+			.decodeValue({ ...rawUser, profile });
+		expect(row).toBeInstanceOf(User);
+		expect(row.$orm).toBe(db);
+		expect(row.profile).toBeInstanceOf(Profile);
+		expect(row.profile?.$orm).toBe(db);
+		expect(row.rename("Augusta").toString()).toContain("UPDATE");
+		const diff = [{ op: "replace" as const, path: "/name", value: "Grace" }];
+		expect(db.live("user").diff().decodeValue(diff)).toBe(diff);
+	});
+
+	test("late model decoding cannot reactivate an ended transaction", async () => {
+		const { db, rawUser } = createDb();
+		const failed = await db.transaction();
+		const pending = failed.select("user");
+		await failed.cancel();
+		const [discarded] = pending.parseResult([rawUser]);
+		expect(() => discarded!.$orm).toThrow("completed or cancelled transaction");
+		const committed = await db.transaction();
+		const prepared = committed.select("user");
+		await committed.commit();
+		const [kept] = prepared.parseResult([rawUser]);
+		expect(kept!.$orm).toBe(db);
+	});
+
 	test("preserves request scope and transaction lifecycle across aliases", async () => {
 		const { db, rawUser } = createDb();
 		const scoped = db.withSignal(new AbortController().signal).validated();

@@ -12,6 +12,7 @@
  *
  * @module
  */
+
 import { Duration, Effect, Schedule } from "effect";
 import {
 	BoundQuery,
@@ -27,6 +28,7 @@ import {
 	type TransactionOptions,
 } from "surrealdb";
 import { OrmError, ValidationError } from "../error";
+import { storeWrites } from "../store/create";
 import type { AbstractType } from "../types";
 import { type DisplayContext, displayContext } from "../utils/display.ts";
 import { __display } from "../utils/workable.ts";
@@ -186,12 +188,13 @@ export const build = <A>(make: () => A): Effect.Effect<A, OrmFailure> =>
 export const decode = <A>(
 	statement: number,
 	parse: () => A,
+	unwrap = true,
 ): Effect.Effect<A, SurrealDecodeError> =>
 	Effect.try({
 		try: parse,
 		catch: (cause) => {
 			const failure = new SurrealDecodeError({ statement, cause });
-			wrapped.add(failure);
+			if (unwrap) wrapped.add(failure);
 			return failure;
 		},
 	});
@@ -260,7 +263,11 @@ export const executeQuery = <Q extends AnyQuery, E, R>(
 ): Effect.Effect<Q["type"], E | SurrealDecodeError | OrmFailure, R> =>
 	Effect.flatMap(compile(query), ({ text, bindings }) =>
 		Effect.flatMap(sent(port.query(text, bindings), request), ([value]) =>
-			decode(0, (): Q["type"] => query.parseResult(value)),
+			decode(
+				0,
+				(): Q["type"] => query.parseResult(value),
+				!storeWrites.has(query),
+			),
 		),
 	);
 

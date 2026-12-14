@@ -6,6 +6,7 @@ import { computedFields } from "./computed";
 import { defineEvent } from "./event-ddl";
 import { type FlatField, flattenFields } from "./flatten";
 import { defineIndex } from "./index-ddl";
+import { type LocalSchema, requireLocal } from "./ownership";
 import {
 	type RenderEnvironment,
 	type RenderTables,
@@ -16,7 +17,7 @@ import { fieldPath, ident, quote } from "./syntax";
 import type { TableDdl } from "./table-ddl";
 
 /** Anything that can be rendered as a `DEFINE TABLE` plus its fields. */
-export type DefinableSchema = TableSchema | EdgeSchema;
+export type DefinableSchema = (TableSchema | EdgeSchema) & LocalSchema;
 
 /** How a `DEFINE` statement should behave when the thing already exists. */
 export interface DefineOptions {
@@ -136,6 +137,7 @@ export function defineTable(
 	schema: DefinableSchema,
 	options: DefineOptions = {},
 ): string {
+	requireLocal(schema);
 	const ddl: Readonly<TableDdl> = schema.ddl;
 	const parts = ["DEFINE TABLE"];
 	if (options.overwrite) parts.push("OVERWRITE");

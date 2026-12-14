@@ -24,6 +24,7 @@ export function startProxy(target: string) {
 	// SurrealDB binds IPv4 by default, and `localhost` may resolve to `::1` first.
 	const hostname = url.hostname === "localhost" ? "127.0.0.1" : url.hostname;
 	const pipes = new Set<Pipe>();
+	let withhold = false;
 
 	const server = Bun.listen<Pipe>({
 		hostname: "127.0.0.1",
@@ -39,7 +40,7 @@ export function startProxy(target: string) {
 					port: Number(port || 80),
 					socket: {
 						data(_upstream, chunk) {
-							client.write(new Uint8Array(chunk));
+							if (!withhold) client.write(new Uint8Array(chunk));
 						},
 						close() {
 							client.end();
@@ -74,8 +75,13 @@ export function startProxy(target: string) {
 	return {
 		/** The address clients connect to in place of the server's. */
 		url: `ws://127.0.0.1:${server.port}` as const,
+		/** Simulate a missing response after a write on an established connection. */
+		withholdReplies() {
+			withhold = true;
+		},
 		/** Drop every connection that is open through the proxy right now. */
 		sever() {
+			withhold = false;
 			for (const pipe of [...pipes]) {
 				pipe.upstream?.end();
 				pipe.client.end();

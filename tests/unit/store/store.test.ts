@@ -3,6 +3,7 @@ import {
 	DateTime,
 	Decimal,
 	RecordId,
+	SurrealConnectionUnavailableError,
 	SurrealQueryError,
 	SurrealThrownError,
 	Uuid,
@@ -18,7 +19,7 @@ import {
 } from "../../../src";
 import type { Orm } from "../../../src/schema/orm";
 import type { ConnectionEvents } from "../../../src/store";
-import { encode } from "../../../src/store/codec";
+import { outboxScope, queued } from "../../helpers/outbox";
 
 const tick = (ms = 10) => new Promise((r) => setTimeout(r, ms));
 
@@ -140,7 +141,7 @@ function countingConnection() {
  */
 function fakeDb(
 	failure: (attempt: number) => Error | undefined = () =>
-		new Error("socket closed"),
+		new SurrealConnectionUnavailableError({ reason: "closed" }),
 ) {
 	const state = { liveOpened: 0, liveClosed: 0, reads: 0, writes: 0 };
 	const write = () => {
@@ -430,10 +431,15 @@ describe("Store gate", () => {
 		const storage = memoryStorage();
 		await storage.put(
 			1,
-			encode({ table: "doc", id: "left", kind: "create", data: {} }),
+			queued({ table: "doc", id: "left", kind: "create", data: {} }),
 		);
 		const gate = controlledGate();
-		const store = loose(db, { gate: gate.fn, storage, idleMs: 1000 });
+		const store = loose(db, {
+			gate: gate.fn,
+			outboxScope,
+			storage,
+			idleMs: 1000,
+		});
 		await store.ready;
 		await tick();
 		expect(state.writes).toBe(0);
@@ -453,7 +459,7 @@ describe("Store gate", () => {
 		const { db, state } = fakeDb(() => undefined);
 		const storage = memoryStorage();
 		const gate = controlledGate();
-		const store = loose(db, { gate: gate.fn, storage });
+		const store = loose(db, { gate: gate.fn, outboxScope, storage });
 		void create(store);
 		await tick();
 		expect(gate.calls).toBe(1);

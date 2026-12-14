@@ -14,6 +14,7 @@ export type {
 	RollbackFailure,
 } from "./errors";
 export { IrreversibleMigrationError, MigrationModifiedError } from "./errors";
+export type { ExistingRows } from "./existing-rows";
 export type { CurrentSchema, CurrentTable } from "./introspect";
 export { introspect, MIGRATIONS_TABLE } from "./introspect";
 export type { AppliedMigration, MigrationPlan } from "./migrate";

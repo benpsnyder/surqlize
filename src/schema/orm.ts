@@ -1,15 +1,15 @@
+import { Effect } from "effect";
 import {
 	type Bindings,
 	type Classifier,
 	Duration,
-	type Err,
 	GeometryPoint,
-	type Ok,
 	RecordId,
 	RecordIdRange,
 	type Statement,
-	type Tagged,
+	type TransactionOptions,
 	Uuid,
+	type ValueOf,
 } from "surrealdb";
 import { OrmError } from "../error";
 import type { Query } from "../query/abstract";
@@ -23,10 +23,16 @@ import {
 } from "../query/core";
 import { CreateQuery } from "../query/create";
 import { DeleteQuery } from "../query/delete";
-import { functionRefusal, runFacade, runTransaction } from "../query/facade";
+import {
+	functionRefusal,
+	runFacade,
+	runScoped,
+	runTransaction,
+} from "../query/facade";
 import { InsertQuery } from "../query/insert";
 import { LiveQuery } from "../query/live";
 import { type RelateEndpoint, RelateQuery } from "../query/relate";
+import type { PlainWork } from "../query/request";
 import {
 	type AnyConnection,
 	addSignal,
@@ -35,7 +41,9 @@ import {
 	type SurrealHandle,
 	sessionOf,
 } from "../query/request";
+import type { PromiseScopedQueries, TransactionOpener } from "../query/scoped";
 import { SelectQuery } from "../query/select";
+import { modelOwner } from "../query/statement";
 import type { Transaction } from "../query/transaction";
 import { UpdateQuery } from "../query/update";
 import { UpsertQuery } from "../query/upsert";
@@ -77,6 +85,7 @@ import {
 	type SingleTable,
 	targetOf,
 } from "./arguments";
+import { type ExternalSchema, requireLocal } from "./ddl/ownership";
 import {
 	hasDescriptor,
 	type IdOf,
@@ -210,7 +219,7 @@ export type ValueType<V> =
 
 function typeFromValue(value: unknown): AbstractType {
 	if (isWorkable(value)) return value[__type];
-	if (value instanceof RecordId) return t.record(String(value.table));
+	if (value instanceof RecordId) return t.record(value.table.name);
 	if (value instanceof Date) return t.date();
 	if (value instanceof Duration) return t.duration();
 	if (value instanceof Uuid) return t.uuid();
@@ -452,10 +461,15 @@ export class Orm<
 	 * await db.defineComputed();
 	 * ```
 	 */
-	defineComputed(...tables: (keyof this["tables"] & string)[]): Promise<void> {
+	defineComputed(
+		...tables: Extract<T[number], ExternalSchema> extends never
+			? (keyof this["tables"] & string)[]
+			: never
+	): Promise<void> {
 		const names = tables.length > 0 ? tables : Object.keys(this.tables);
 		const statements = names.flatMap((name) => {
 			const schema = (this.tables as Record<string, AnyTable>)[name];
+			if (schema) requireLocal(schema);
 			return schema instanceof TableSchema
 				? schema.computedStatements(this)
 				: [];
@@ -895,21 +909,26 @@ export class Orm<
 	 * server's failure.
 	 *
 	 * Its binding and decoding need no service, as a surqlize query's do: they
-	 * are values or tagged failures, not Effects. The ORM does not know which
+	 * may be records or service-free Effects. The ORM does not know which
 	 * services its connection's layer provided; `surqlize/effect` runs one that
 	 * needs them.
 	 */
-	execute<Args extends readonly unknown[], A, F extends Classifier>(
-		statement: Statement<
-			Args,
-			Ok<Bindings> | Err<Tagged>,
-			Ok<A> | Err<Tagged>,
-			F
-		>,
+	execute<
+		Args extends readonly unknown[],
+		B extends PlainWork<Bindings>,
+		O extends PlainWork<unknown>,
+		F extends Classifier,
+	>(
+		statement: Statement<Args, B, O, F>,
 		...args: NoInfer<Args>
-	): Promise<A> {
+	): Promise<ValueOf<O>> {
 		return runFacade(this.surreal, this.request, (port) =>
-			executeStatement(statement as AnyStatement<A>, args, port, {}),
+			executeStatement(
+				statement as AnyStatement<ValueOf<O>>,
+				args,
+				port,
+				{},
+			).pipe(Effect.provideService(modelOwner, this)),
 		);
 	}
 
@@ -980,6 +999,15 @@ export class Orm<
 	// biome-ignore lint/suspicious/noExplicitAny: required for generic constraint flexibility
 	batch<Q extends Query<any, any>[]>(...queries: Q): BatchQuery<Q> {
 		return new BatchQuery(this.surreal, queries, this.request);
+	}
+
+	/** Run ORM builders and service-free statements through one scoped SDK executor. */
+	transactionWith<A, F>(
+		open: TransactionOpener<F>,
+		body: (scope: PromiseScopedQueries) => Promise<A>,
+		options?: TransactionOptions,
+	): Promise<A> {
+		return runScoped(this.surreal, this.request, this, open, body, options);
 	}
 
 	/**

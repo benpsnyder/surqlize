@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Effect, Predicate } from "effect";
 import type { QueryConnection } from "../query/request";
 import type { EntityKind } from "../schema/ddl/entities";
 import {
@@ -11,6 +11,7 @@ import {
 
 /** A table as the database currently has it, with its definitions verbatim. */
 export interface CurrentTable {
+	generation?: number;
 	name: string;
 	/** The `DEFINE TABLE` statement SurrealDB reports. */
 	definition: string;
@@ -113,6 +114,7 @@ export const introspectWith = (
 			);
 
 			tables[name] = {
+				...generationOf(tableAnswer),
 				name,
 				definition: dbInfo?.tables?.[name] ?? "",
 				fields: info?.fields ?? {},
@@ -177,3 +179,16 @@ const statements = (
 	}
 	return Effect.succeed(entries);
 };
+
+/** A generation changes after a field is added or removed. This lets a later
+ * application of a reverted rename use a fresh server migration label. */
+function generationOf(answer: unknown) {
+	if (!Predicate.isObject(answer) || !Predicate.isObject(answer.migrations))
+		return {};
+	const generation = answer.migrations.generation;
+	return typeof generation === "number" &&
+		Number.isSafeInteger(generation) &&
+		generation >= 0
+		? { generation }
+		: {};
+}

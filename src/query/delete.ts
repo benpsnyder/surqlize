@@ -102,7 +102,7 @@ export class DeleteQuery<
 			// A polymorphic link (`t.record(["a", "b"])`) carries an array here.
 			this.tb = (subject[__type] as RecordType<T>).tb;
 		} else {
-			this.tb = String((subject as RecordId<T>).table) as T;
+			this.tb = (subject as RecordId<T>).table.name;
 		}
 	}
 

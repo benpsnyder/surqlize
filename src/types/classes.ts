@@ -493,7 +493,7 @@ export class RecordType<
 		return guard(this, (value): value is RecordId => {
 			if (!(value instanceof RecordId)) return false;
 			if (tb === undefined) return true;
-			const table = String(value.table);
+			const table = value.table.name;
 			return Array.isArray(tb) ? tb.some((t) => t === table) : tb === table;
 		});
 	}
@@ -529,8 +529,7 @@ export class GraphType<Tb extends string = string> extends AbstractType<
 			guard(
 				this,
 				(value): value is RecordId =>
-					value instanceof RecordId &&
-					(tb === "*" || String(value.table) === tb),
+					value instanceof RecordId && (tb === "*" || value.table.name === tb),
 			),
 		);
 	}

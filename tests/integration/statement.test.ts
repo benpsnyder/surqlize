@@ -85,6 +85,7 @@ describe("a query as a statement of the SDK's protocol", () => {
 		const stmt = query.statement();
 
 		const bound = stmt.bind();
+		if (!("ok" in bound)) throw new Error("plain query acquired a model guard");
 		expect(bound.ok).toBe(true);
 		expect(Object.values(bound.value)).toContain(18);
 

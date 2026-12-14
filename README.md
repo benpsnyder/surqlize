@@ -38,7 +38,7 @@ A type-safe TypeScript ORM for SurrealDB that provides full type inference, a fl
 
 ## surqlize 1.0 alpha
 
-This fork proposes surqlize 1.0 on the Effect-native `surrealdb` SDK. The alpha.6 candidate uses SDK 3.0.0-alpha.8. See [Installation](#installation) for package refs and [the roadmap](v1/ROADMAP.md) for remaining work.
+This fork proposes surqlize 1.0 on the Effect-native `surrealdb` SDK. The alpha.7 candidate uses SDK 3.0.0-alpha.10. See [Installation](#installation) for package refs and [the roadmap](v1/ROADMAP.md) for remaining work.
 
 What changed for you, coming from surqlize on `surrealdb` 2.x (each change, with a before and after, is in [`MIGRATING.md`](MIGRATING.md)):
 
@@ -66,28 +66,28 @@ The query builder and the schema work as they did. Three things differ, each in 
 
 ## Installation
 
-The examples target the alpha.6 package tag. Until the tag exists, test the candidate from a local build with `bun ci` and `bun scripts/check-consumers.ts`. The script packs the build and checks it from temporary projects with and without the optional peers.
+The examples target the alpha.7 package tag. Until the tag exists, test the candidate from a local build with `bun ci` and `bun scripts/check-consumers.ts`. The script packs the build and checks it from temporary projects with and without the optional peers.
 
 surqlize 1.0 and the `surrealdb` 3.0 SDK are not on npm. Each installs from git, from a package ref: a tag whose commit holds only the built package, with no scripts and no development dependencies. Neither needs a build step or a build allowance.
 
 | Package | From |
 | --- | --- |
-| `surqlize` | `github:benpsnyder/surqlize#surqlize-1.0.0-alpha.6` |
-| `surrealdb` | `github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.8` |
+| `surqlize` | `github:benpsnyder/surqlize#surqlize-1.0.0-alpha.7` |
+| `surrealdb` | `github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.10` |
 | `effect` | npm, `^4.1.7` |
-| `@surrealdb/node`, the embedded engine, if you use it | `github:benpsnyder/surrealdb.js#surrealdb-node-4.0.0-10bc4159c9b9` |
+| `@surrealdb/node`, the embedded engine, if you use it | `github:benpsnyder/surrealdb.js#surrealdb-node-4.1.0` |
 | `@surrealdb/node-native`, the engine's native addon | npm, `4.0.2` |
-| `effect-surrealkit`, for `surqlize/surrealkit`, if you use it | `github:benpsnyder/surrealkit#effect-surrealkit-1.0.0-rc.8` |
+| `effect-surrealkit`, for `surqlize/surrealkit`, if you use it | `github:benpsnyder/surrealkit#effect-surrealkit-1.0.0-rc.9` |
 
 ### Bun
 
 ```bash
-bun add surqlize@github:benpsnyder/surqlize#surqlize-1.0.0-alpha.6 \
-  surrealdb@github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.8 \
+bun add surqlize@github:benpsnyder/surqlize#surqlize-1.0.0-alpha.7 \
+  surrealdb@github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.10 \
   effect@^4.1.7
 
 # The embedded engine, if you use it
-bun add @surrealdb/node@github:benpsnyder/surrealdb.js#surrealdb-node-4.0.0-10bc4159c9b9 \
+bun add @surrealdb/node@github:benpsnyder/surrealdb.js#surrealdb-node-4.1.0 \
   @surrealdb/node-native@4.0.2
 ```
 
@@ -103,10 +103,10 @@ packages:
 
 catalogs:
   surreal:
-    surqlize: github:benpsnyder/surqlize#surqlize-1.0.0-alpha.6
-    surrealdb: github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.8
+    surqlize: github:benpsnyder/surqlize#surqlize-1.0.0-alpha.7
+    surrealdb: github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.10
     effect: ^4.1.7
-    "@surrealdb/node": github:benpsnyder/surrealdb.js#surrealdb-node-4.0.0-10bc4159c9b9
+    "@surrealdb/node": github:benpsnyder/surrealdb.js#surrealdb-node-4.1.0
     "@surrealdb/node-native": 4.0.2
 ```
 
@@ -138,7 +138,7 @@ A package ref is made from a commit with `bun run package-ref <commit> [--tag <n
   features degrade or are unavailable on older servers; for example, filtering
   or projecting a live query relies on query parameters that require **server ≥
   3.0** (`FETCH` requires ≥ 2.2.0).
-- **`surrealdb` JavaScript SDK 3.0 (`^3.0.0-alpha.8`)** and **`effect`
+- **`surrealdb` JavaScript SDK 3.0 (`^3.0.0-alpha.10`)** and **`effect`
   `^4.1.7`**, its peer — both declared as peer dependencies, so install them
   alongside surqlize. (The SDK and the server are versioned independently.)
 - **TypeScript 5.9 or later** with strict checking, matching the SDK's minimum. CI also exercises the TypeScript 7.1 beta and release candidate. The beta is an admitted peer. CI runs the release candidate as an external compiler.
@@ -207,7 +207,7 @@ type Result = t.infer<typeof query>;
 `@surrealdb/node` runs SurrealDB inside your process, in Node.js 22.19 or later, Bun or Deno, with no server. In the 3.0 client an engine is a transport layer: put `Surreal.layer` on `NodeEngine.layer({ storage })` and connect that layer. `@surrealdb/node-native` is the engine itself; 4.0.2 embeds SurrealDB 4.0.2, and installs its platform's build with no build step.
 
 ```bash
-bun add @surrealdb/node@github:benpsnyder/surrealdb.js#surrealdb-node-4.0.0-10bc4159c9b9 @surrealdb/node-native@4.0.2
+bun add @surrealdb/node@github:benpsnyder/surrealdb.js#surrealdb-node-4.1.0 @surrealdb/node-native@4.0.2
 ```
 
 ```typescript
@@ -1315,7 +1315,43 @@ The query's values are bound when it is built, so its statement takes no argumen
 
 ## With surrealkit
 
-Use the rc.8 emitter alongside SDK alpha.8. A generated table carries its key codec, so a tuple must have the declared length and element types. Named components may be supplied as an object in either order. A caller that reads with limited field permissions can choose `fromStore(store, { visibility: "visible", serverVersion: await client.version() })`. The default expects all selected fields. Nested restricted fields require a verified server from 3.1.6. See [the migration guide](MIGRATING.md#from-100-alpha5) for the legacy fallback, projection order and stored-write compatibility.
+### Keep SurrealKit as the schema owner
+
+Keep the schema in your Kit project. After changing the authored files, run these commands there and commit the generated files. In CI use the two checks to detect drift. Apply the authored schema through Kit alone.
+
+```sh
+surrealkit compile --out schema.v2.json
+effect-surrealkit --input schema.v2.json --out generated --store app
+surrealkit compile --out schema.v2.json --check
+effect-surrealkit --input schema.v2.json --out generated --store app --check
+```
+
+Tables and relations returned by `fromTable` and `fromStore` are query definitions. They retain Kit ownership through derived schemas. ORM schema generation, computed-field DDL and migrations refuse them, even in a mixed list. Declare computed fields in the Kit schema before querying them. Avoid `removeMissing` on a database with tables omitted from an ORM plan. A list of ordinary ORM definitions alone cannot identify separately managed tables already on a server.
+
+### Transfer a simple schema to ORM ownership once
+
+Start with a complete, freshly compiled Kit v2 document. Run the conversion once and review the generated module before migrating a **new, empty database**. Never run both migration systems against one database. The conversion writes no data, copies no rows and creates no migration history.
+
+```typescript illustrative
+import { readFile, writeFile } from "node:fs/promises";
+import { Effect } from "effect";
+import { handoffSchema } from "surqlize/surrealkit";
+
+const source = "schema.v2.json";
+const input: unknown = JSON.parse(await readFile(source, "utf8"));
+const moduleText = await Effect.runPromise(handoffSchema(input, source));
+await writeFile("schema.ts", moduleText, { flag: "wx" });
+```
+
+The default export of `schema.ts` is an array for `migrate(client, tables)` from `surqlize/migrate`. The module imports only `surqlize`. After comparing both pristine schemas and exercising reads and writes, keep subsequent schema changes in that ORM module. Kit is optional for the resulting application.
+
+Conversion checks the v2 structure, recomputes the semantic digest and checks any supplied SQL definitions. It accepts ordinary ASCII names on normal SCHEMAFULL tables with NONE table permissions, implicit record IDs and FULL field permissions. Fields may be required or optional scalar values of type bool, int, float, number, decimal, string, bytes, datetime, duration or uuid. No source SQL is evaluated. A digest checks document consistency and cannot establish that the source included every object. Use a complete snapshot.
+
+Malformed input fails with `DocumentError`. Unsupported features produce a single `SchemaHandoffError` with ordered `issues` and no partial module. Each location uses a JSON pointer into the supplied document, for example `schema.v2.json#/tables/0/events/0`. Kit diagnostic spans are preserved when available. Ordinary v2 definitions do not carry authored file offsets. Other permissions, relations, views, indexes, events, stored functions, defaults, computed fields, explicit keys and unresolved diagnostics require manual review. Retain Kit ownership if any of these are needed.
+
+See [the standalone checked application](examples/checked-store/README.md) for both APIs on one SDK connection. It starts from a single authored schema, maps a real query file, checks the live catalog and exercises the inferred projection, commit and rollback.
+
+Use the rc.9 emitter alongside SDK alpha.10. A generated table carries its key codec, so a tuple must have the declared length and element types. Named components may be supplied as an object in either order. A caller that reads with limited field permissions can choose `fromStore(store, { visibility: "visible", serverVersion: await client.version() })`. The default expects all selected fields. Nested restricted fields require a verified server from 3.1.6. See [the migration guide](MIGRATING.md#from-100-alpha5) for the legacy fallback, projection order and stored-write compatibility.
 
 [SurrealKit](https://github.com/surrealdb/surrealkit) keeps a project's schema in `.surql` files, and effect-surrealkit emits a module of table descriptors from what the database holds once they are applied. `surqlize/surrealkit` builds surqlize tables from that module, so no field is written twice, and runs effect-surrealkit's statements and surqlize's queries in one transaction. It needs `effect-surrealkit` 1.0.0-rc.8 or later, an optional peer. Why the schema lives on SurrealKit's side: [v1/COMPOSITION.md](v1/COMPOSITION.md).
 
@@ -1332,6 +1368,21 @@ const person = fromTable(PersonTable).withFetch("manager");
 ```
 
 A generated field keeps its Effect Schema: a string its checks, a literal union its members, a record id its table and brand. A field with a `DEFAULT` may be left out of `.content()`, and one set by `VALUE` or `COMPUTED` is read-only. The module's own create input (`PersonCreate`), deeply readonly as generated, passes to `.content()` as it is. Tables from a module are queried with surqlize, never migrated by it: SurrealKit applies the schema, so do not pass them to `migrate()`, `defineSchema()` or `generateSchema()`.
+
+#### Running on a Kit transaction
+
+Import `kitTransaction` from the optional `surqlize/surrealkit` entry. Both ORM APIs accept `db.transactionWith(kitTransaction, body)`. Invoke `tx.run(query)` for an ORM query and `tx.execute(statement, ...args)` for a protocol producer. Only the opener commits, cancels or retries. Keep external effects outside a retryable body.
+
+```typescript illustrative
+const result = await db.transactionWith(kitTransaction, async tx => {
+  await tx.run(db.update("person", "b").set({ age: 18 }));
+  return tx.execute(adultsByCity, { minimum: 18, city: "Leeds" });
+});
+```
+
+Use the current executor to run queries built from provisional models. Their helpers move to the parent ORM only after confirmed commit. A rollback, interruption, replacement attempt or missing commit reply invalidates them. Read the database independently before deciding what to do after an uncertain outcome. The callback must await the work it starts.
+
+#### Opening a transaction with the ORM
 
 On the Effect API, `layer(surreal)` adds effect-surrealkit's `SurrealClient` to the SDK's layer, so both libraries run on one connection and session. Inside `db.transaction(body)`, the handle the body is given runs both: a surqlize query with `db.execute(query, tx)`, an effect-surrealkit statement with `tx.execute(statement, input)`. They commit together, or are cancelled together when either fails:
 
@@ -1914,9 +1965,9 @@ await committed; // the stored record, once the database has accepted the write
 - **The id is known at once.** `create()` generates a record id unless you pass `{ id }`, so the record can be used before the database has seen it.
 - **Shown on top of the database's state.** Pending writes are applied to the result of each query of the table. When the database accepts a write, its answer replaces the pending write in the result, so nothing flickers when the live notification for it arrives. See [Filtered queries](#filtered-queries-and-local-writes) for how a write enters or leaves a filtered result.
 - **A refusal is taken back.** If the database refuses a write (a failed assertion, a missing record for an update, a permissions error), the change disappears from the results and `committed` rejects with the error.
-- **A connection problem is not a refusal.** The write stays queued, is retried with a growing delay, and is sent as soon as the connection returns, before the queries read again. While offline, `committed` stays pending. A conflict with a concurrent write, which the database reports as retryable (SurrealDB 3.1 or later), is treated the same way: the write was not applied, so it is sent again. `store.pending` has `subscribe` and `getSnapshot` for the writes that are waiting, for example to show an "unsaved changes" indicator.
-- **Merging.** Writes to the same record that have not been sent yet are combined, so editing a field repeatedly offline sends one write. Updates merge top-level fields: the last write to a field wins, and a nested object is replaced as a whole. Text is not merged.
-- **Safe to send twice.** A write that was sent but whose answer was lost is sent again. A create is an upsert of the whole record, an update is a merge, and deleting a missing record is not an error, so repeating any of them leaves the same record.
+- **Retry requires evidence.** A write that the SDK could not send can retry with backoff, as can a structured transaction conflict. An operation whose outcome is uncertain stays in the queue. Later writes to the same record wait behind it. Other records can proceed. Use `store.pending.subscribe` with `getSnapshot()` for the optimistic list.
+- **Merging.** The private memory queue combines unsent updates to a handwritten table by top-level field. Assigning a nested object replaces the earlier assignment. IndexedDB can combine consecutive unsent edits from this store only while the original entry is still the last row, its revision matches and the operation is available. It checks these conditions atomically. An edit restored from another store, a contended write and a generated input stay separate. An attempted write never absorbs an edit.
+- **A missing reply requires reconciliation.** A repeated upsert can trigger an event twice or overwrite a newer edit. The store records intent before dispatch, including an operation ID and revision. An interrupted dispatch, lost response, undecodable answer or interrupted cleanup leaves an entry for review. Inspect `store.pending.unresolved()`. Do not infer the result from a timeout.
 
 #### Filtered queries and local writes
 
@@ -1950,9 +2001,28 @@ By default pending writes are kept in memory, so they survive a dropped connecti
 ```ts
 import { createStore, indexedDbStorage } from "surqlize";
 
-const store = createStore(db, { storage: indexedDbStorage("my-app") });
-await store.ready; // writes left by an earlier session are sent from here
+// This example has one fixed owner. Use a different key per connection scope.
+const owner = "example-owner";
+const store = createStore(db, {
+  storage: indexedDbStorage("my-app"),
+  outboxScope: { key: owner, current: () => owner },
+});
+await store.ready;
+const issues = store.pending.unresolved();
 ```
+
+Use a stable opaque key for one server, namespace, database and owner. In an application with changing identity, `current()` must read the active key and return `undefined` when no owner is active. Dispose of the store before switching owners and create a new one for the new scope. The connection gate must finish before dispatch. Each IndexedDB writer requires a secure context with Web Locks. Call `store.pending.flush()` to refresh other tabs' decisions. A custom storage adapter providing only `load`, `put` and `remove` needs a single writer.
+
+After an independent receipt or domain readback proves the outcome of an operation, pass the exact issue to `store.pending.resolve`. Keep the issue pending while evidence is inconclusive. The ID is local queue identity. It provides no server-side deduplication.
+
+```ts illustrative
+// The application has verified the event for this operation independently.
+// Pass the current raw SDK row so a newer edit is preserved.
+const [row] = await client.query("SELECT * FROM ONLY task:a");
+await store.pending.resolve(issue, { decision: "applied", row });
+```
+
+Use `row: undefined` for a confirmed delete. The store checks the key and parses a returned row against the table before acknowledging it. Only a proven absence of the operation permits `{ decision: "not-applied" }`. A snapshot taken while an earlier write may still commit cannot establish absence. An invalid result or a confirmed answer awaiting cleanup cannot be replayed. To abandon an entry deliberately, use `{ decision: "discard" }`. This rejects its local waiter and leaves server data alone. A changed revision requires a fresh decision. See [upgrading an existing queue](MIGRATING.md#pending-writes-from-alpha6-and-earlier).
 
 Values in a stored write can be strings, numbers, booleans, null, dates, record ids, uuids, durations, bigints, and arrays and plain objects of those. A write holding anything else is rejected when it is made, with the path of the value.
 

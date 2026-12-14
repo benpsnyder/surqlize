@@ -19,17 +19,6 @@ export const ENGINE_LACKS = {
 	cli: "the embedded engine has no address for the CLI to connect to",
 } as const;
 
-/**
- * What SurrealDB 4.0, on a 4.x server and in the embedded engine, changed for
- * a test written to 3.x's answers. Each is work left for surqlize on 4.0.
- */
-export const SURREALDB_4_CHANGED = {
-	fieldChange:
-		"SurrealDB 4.0 refuses to change a field of a SCHEMAFULL table that has rows without MIGRATE EXISTING ROWS",
-	splitAlias: "SurrealDB 4.0 refuses SPLIT on a field the selection renames",
-	splitOrder: "SurrealDB 4.0 orders split rows by a hoisted alias differently",
-} as const;
-
 type Rest<T> = T extends (label: string, ...rest: infer R) => unknown
 	? R
 	: never;

@@ -6,6 +6,7 @@ import {
 	type ModelRuntimeContext,
 	type ModelTransactionLifecycle,
 	registerModelContext,
+	registerTransactionModel,
 } from "../schema/model.ts";
 import {
 	type AnyTable,
@@ -56,9 +57,7 @@ export class Transaction<T extends AnyTable[] = AnyTable[]> extends Orm<
 
 	/** A record read through this transaction: it moves to the parent ORM on commit. */
 	[registerModelContext](context: ModelRuntimeContext): void {
-		if (this._models?.state !== "active") return;
-		context.lifecycle = this._models;
-		this._models.contexts.add(context);
+		if (this._models) registerTransactionModel(this._models, context);
 	}
 
 	/**

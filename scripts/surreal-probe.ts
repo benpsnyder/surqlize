@@ -233,7 +233,7 @@ const PROBES: Probe[] = [
 	),
 	field(
 		"clauses",
-		"a deferred value is stored parenthesised",
+		"a deferred value preserves its block",
 		"c_value",
 		"TYPE int VALUE { 1 + 1 }",
 	),
@@ -241,7 +241,7 @@ const PROBES: Probe[] = [
 	// -- Tables --------------------------------------------------------------
 	{
 		group: "tables",
-		note: "a table gains TYPE ANY and PERMISSIONS NONE it never asked for",
+		note: "a table gains TYPE NORMAL and PERMISSIONS NONE",
 		declared: "DEFINE TABLE t_bare SCHEMAFULL",
 		find: { in: "table", name: "t_bare" },
 		expect: "differs",

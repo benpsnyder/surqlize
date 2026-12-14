@@ -100,7 +100,7 @@ Where an item builds on an open pull request upstream, its work is brought onto 
 
 - Recheck the analyzer and index rollback under repeated migrations and compare the catalog after every reversal.
 
-- SurrealDB 4.0's other differences, which the suite skips on a 4.x server and on the engine (`SURREALDB_4_CHANGED`): a field of a SCHEMAFULL table with rows changes only with `MIGRATE EXISTING ROWS`, SPLIT refuses a field the selection renames, and split rows sort differently by a hoisted alias.
+- The seven earlier 4.x exclusions now execute on both the server and the embedded engine. See [the reviewed existing-row procedure](../MIGRATING.md#renaming-a-populated-string-field-on-4x) for the narrow supported rename. SPLIT retains its source array through filtering, then applies output aliases and hidden sort keys.
 
 ## Building alpha.1
 

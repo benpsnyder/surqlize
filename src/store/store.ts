@@ -40,7 +40,8 @@ import { bindModelContexts, hydrateModelRow } from "../schema/model";
 import { ModelType } from "../schema/model-type";
 import type { Orm } from "../schema/orm";
 import type { WorkableContext } from "../utils";
-import { storeCreate } from "./create";
+import { storeCreate, storeWrites } from "./create";
+import { recordKeyOf } from "./identity";
 import { matchesWhere } from "./match";
 import {
 	memoryStorage,
@@ -48,6 +49,7 @@ import {
 	type OutboxOp,
 	type OutboxStorage,
 } from "./outbox";
+import type { OutboxScope } from "./outbox-recovery";
 import {
 	applyOverlayWithMaterializer,
 	mergeFields,
@@ -60,7 +62,12 @@ import {
 	type StoreSnapshot,
 } from "./query-store";
 
-export type StoreOptions = {
+/** A shared or persistent queue always requires an explicit owner.
+ * A private memory queue uses a fresh key unless one is supplied. */
+export type StoreOptions = (
+	| { storage: OutboxStorage; outboxScope: OutboxScope }
+	| { storage?: undefined; outboxScope?: OutboxScope }
+) & {
 	/**
 	 * Where connection events come from. Defaults to the connection of the ORM
 	 * when it is a `SurrealClient`, whose `statusChanges()` it follows. Without
@@ -72,12 +79,6 @@ export type StoreOptions = {
 	idleMs?: number;
 	/** How long to wait for further changes before reading a filtered query again. Default 20. */
 	debounceMs?: number;
-	/**
-	 * Where writes that have not reached the database are kept. The default is
-	 * memory: they are sent again after a reconnect, but lost with the page. Use
-	 * {@link indexedDbStorage} to keep them across reloads.
-	 */
-	storage?: OutboxStorage;
 	/** The first and the longest wait before sending a write again. Default 500 and 30000. */
 	retry?: { minMs?: number; maxMs?: number };
 	/**
@@ -106,7 +107,8 @@ export type Write<Tb extends string, Row> = {
 	 * Resolves with the stored record once the database accepts the write, or
 	 * `undefined` for a delete. Rejects if the database refuses it, in which case
 	 * the change is taken back. While offline it stays pending, and the write is
-	 * sent when the connection returns.
+	 * sent when the connection returns. A missing acknowledgement requires
+	 * reconciliation through `store.pending`.
 	 */
 	committed: Promise<Row | undefined>;
 };
@@ -251,7 +253,7 @@ const hex = (buffer: ArrayBufferLike, offset = 0, length?: number): string =>
  */
 function recordKey(row: unknown): string | undefined {
 	const id = (row as { id?: unknown } | null | undefined)?.id;
-	return id === undefined || id === null ? undefined : String(id);
+	return id === undefined || id === null ? undefined : recordKeyOf(id);
 }
 
 /**
@@ -285,10 +287,10 @@ export class Store<O extends Orm> {
 	 * Writes that have not been accepted by the database yet, oldest first. The
 	 * same array is returned until it changes.
 	 */
-	readonly pending: {
-		subscribe(listener: () => void): () => void;
-		getSnapshot(): readonly OutboxOp[];
-	};
+	readonly pending: Pick<
+		Outbox,
+		"subscribe" | "getSnapshot" | "unresolved" | "resolve" | "flush"
+	>;
 
 	/** Resolves once the writes of an earlier session have been loaded from storage. */
 	readonly ready: Promise<void>;
@@ -307,11 +309,22 @@ export class Store<O extends Orm> {
 				: undefined;
 		this.#gate = options.gate;
 		this.#gateOpen = options.gate === undefined;
+		if (options.storage && !options.outboxScope)
+			throw new TypeError("An explicit outboxScope is required with storage");
+		const key = options.outboxScope?.key ?? crypto.randomUUID();
 		this.#outbox = new Outbox({
+			outboxScope: options.outboxScope ?? { key, current: () => key },
 			storage: options.storage ?? memoryStorage(),
 			canFold: (table) => !descriptorOf(this.db.tables?.[table]),
 			send: (op) => this.#send(op),
 			acknowledge: (op, row) => this.#acknowledge(op, row),
+			readback: (op, row) => {
+				if (op.kind === "delete") return undefined;
+				const db: Orm = this.db;
+				this.#writeTable(op.table);
+				const [record] = db.select(op.table).parseResult([row]);
+				return record;
+			},
 			// A write that lost a race with another one was not applied, and sending it
 			// again cannot count it twice, so it is not a refusal. Only a server that
 			// reports the conflict in a structured way (3.1.0 or later) is recognised.
@@ -364,8 +377,8 @@ export class Store<O extends Orm> {
 	 * one that is subscribed. For a store made for a short-lived scope, such as a
 	 * request or a test, so that it does not outlive it. A write that is on its
 	 * way ends as the database answers, but none is sent or retried after it.
-	 * Writes that are waiting stay in storage, and are sent when a store starts
-	 * over it again.
+	 * Stored entries survive disposal. A new owner of the same queue must
+	 * reconcile any uncertain outcomes before the affected records can advance.
 	 */
 	dispose(): void {
 		for (const off of this.#unwatch) off();
@@ -431,7 +444,7 @@ export class Store<O extends Orm> {
 		checkFields(schema, op.kind, data);
 		if (op.kind === "update") return db.update(id).merge(data);
 		if (op.kind !== "create") throw new OrmError("Invalid stored write kind");
-		// Keep UPSERT for replay after a lost answer. The fresh builder takes the
+		// Keep the assigned key and UPSERT semantics. The fresh builder takes the
 		// generated CREATE input once, without passing it through UPDATE's CONTENT codec.
 		const query = db.upsert(id);
 		const descriptor = descriptorOf(schema);
@@ -439,7 +452,7 @@ export class Store<O extends Orm> {
 		const encoded = inputFor(this.db.tables, op.table, "create", data);
 		checkFields(schema, "create", encoded);
 		// CONTENT removes an omitted default on an existing record. Preserve it
-		// on replay while still letting the database supply it on first insert.
+		// while still letting the database supply it on first insert.
 		const omittedDefault = Object.entries(descriptor.presence).some(
 			([key, field]) =>
 				field.create === "optional" &&
@@ -454,7 +467,11 @@ export class Store<O extends Orm> {
 
 	#send(op: OutboxOp): Effect.Effect<unknown, unknown> {
 		const built = Effect.try({
-			try: () => this.#writeQuery(op),
+			try: () => {
+				const query = this.#writeQuery(op);
+				storeWrites.add(query);
+				return query;
+			},
 			catch: (error) =>
 				error instanceof OrmError
 					? error
@@ -482,7 +499,7 @@ export class Store<O extends Orm> {
 
 	/** Record the result of an accepted write in every running query of its table. */
 	#acknowledge(op: OutboxOp, row: unknown): void {
-		const key = String(new RecordId(op.table, op.id as never));
+		const key = recordKeyOf(new RecordId(op.table, op.id as never));
 		for (const { query } of this.#stores.values()) {
 			if (query.table === op.table) query.acknowledge({ key, row });
 		}
@@ -656,7 +673,7 @@ export class Store<O extends Orm> {
 				insertable: filter ? !filter.ordered : false,
 				// A row with no key is the record of no write.
 				keyOf: (row) => recordKey(row) ?? "",
-				keyOfId: (id) => String(id),
+				keyOfId: recordKeyOf,
 				sort: options.sort as ((a: unknown, b: unknown) => number) | undefined,
 				onConnection:
 					this.#connection && ((listener) => this.#listen(listener)),

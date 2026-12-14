@@ -10,7 +10,6 @@ import {
 	t,
 	table,
 } from "../../src";
-import { encode } from "../../src/store/codec";
 import {
 	atLeast,
 	connectSurreal,
@@ -18,6 +17,7 @@ import {
 	serverVersion,
 	surrealUrl,
 } from "../helpers/db";
+import { outboxScope, queued } from "../helpers/outbox";
 import { startProxy } from "../helpers/proxy";
 import { ENGINE_LACKS, serverDescribe, serverTest, withTestDb } from "./setup";
 
@@ -496,19 +496,102 @@ describe("Store writes (integration)", () => {
 		},
 	);
 
+	serverTest(ENGINE_LACKS.address)(
+		"a lost reply, reload and readback never repeat an event or overwrite a newer edit",
+		async () => {
+			const { surreal } = getTestDb();
+			await surreal.query(
+				"DEFINE TABLE history SCHEMALESS; DEFINE EVENT task_history ON task THEN { CREATE history SET title = $after.title; };",
+			);
+			const read = () =>
+				surreal.query(
+					"SELECT VALUE title FROM task; SELECT VALUE title FROM history ORDER BY title;",
+				);
+			const proxy = startProxy(surrealUrl());
+			const storage = memoryStorage();
+			try {
+				const writer = await connectSurreal({
+					url: proxy.url,
+					namespace: await surreal.namespace(),
+					database: await surreal.database(),
+				});
+				const initial = createStore(orm(writer, task), {
+					storage,
+					outboxScope,
+				});
+				let operationId: string | undefined;
+				try {
+					await initial.ready;
+					await writer.query("RETURN true;");
+					proxy.withholdReplies();
+					let outcome = "pending";
+					const ticket = initial
+						.table("task")
+						.create(
+							{ title: "initial", priority: 1, done: false },
+							{ id: "a" },
+						);
+					void ticket.committed.then(
+						() => {
+							outcome = "success";
+						},
+						() => {
+							outcome = "failure";
+						},
+					);
+					await waitFor(
+						async () =>
+							JSON.stringify(await read()) ===
+							JSON.stringify([["initial"], ["initial"]]),
+					);
+					proxy.sever();
+					await waitFor(() => initial.pending.unresolved().length === 1);
+					const issue = initial.pending.unresolved()[0]!;
+					expect(issue.reason).toBe("outcome-unknown");
+					operationId = issue.operationId;
+					expect(outcome).toBe("pending");
+				} finally {
+					initial.dispose();
+					await writer.close();
+				}
+				await surreal.query("UPDATE task:a SET title='newer';");
+				const current = createStore(orm(surreal, task), {
+					storage,
+					outboxScope,
+				});
+				try {
+					await current.ready;
+					await current.pending.flush();
+					const issue = current.pending.unresolved()[0]!;
+					expect(issue.operationId).toBe(operationId!);
+					expect(await read()).toEqual([["newer"], ["initial", "newer"]]);
+					const [row] = await surreal.query("SELECT * FROM ONLY task:a;");
+					await current.pending.resolve(issue, { decision: "applied", row });
+					expect(current.pending.getSnapshot()).toEqual([]);
+					expect(await storage.load()).toEqual([]);
+					expect(await read()).toEqual([["newer"], ["initial", "newer"]]);
+				} finally {
+					current.dispose();
+				}
+			} finally {
+				proxy.stop();
+			}
+		},
+	);
+
 	test("writes left behind by an earlier session are sent when a store starts", async () => {
 		const { db, surreal } = connect();
 		const storage = memoryStorage();
 		await storage.put(
 			1,
-			encode({
+			queued({
 				table: "task",
 				id: "left",
 				kind: "create",
 				data: { title: "Left", done: false, priority: 1 },
 			}),
 		);
-		const store = createStore(db, { storage });
+		const store = createStore(db, { outboxScope, storage });
 		await store.ready;
 		await waitFor(() => store.pending.getSnapshot().length === 0);
 		const [stored] = await surreal.query("SELECT * FROM task", {
@@ -518,23 +601,23 @@ describe("Store writes (integration)", () => {
 		expect(await storage.load()).toHaveLength(0);
 	});
 
-	test("sending a write twice leaves the same record", async () => {
+	test("a separately queued upsert with the same key preserves a single row", async () => {
 		const { db, surreal } = connect();
-		// The first attempt reached the database, but its answer was lost.
+		// An existing row and a newly admitted operation can share a key.
 		await surreal.query(
 			'CREATE task:dup SET title = "Dup", done = false, priority = 1',
 		);
 		const storage = memoryStorage();
 		await storage.put(
 			1,
-			encode({
+			queued({
 				table: "task",
 				id: "dup",
 				kind: "create",
 				data: { title: "Dup", done: false, priority: 1 },
 			}),
 		);
-		const store = createStore(db, { storage });
+		const store = createStore(db, { outboxScope, storage });
 		await store.ready;
 		await waitFor(() => store.pending.getSnapshot().length === 0);
 		const [stored] = await surreal.query("SELECT * FROM task", {
@@ -660,7 +743,7 @@ serverDescribe(ENGINE_LACKS.signin)("Store gate (integration)", () => {
 		const storage = memoryStorage();
 		await storage.put(
 			1,
-			encode({
+			queued({
 				table: "note",
 				id: "left",
 				kind: "create",
@@ -673,6 +756,7 @@ serverDescribe(ENGINE_LACKS.signin)("Store gate (integration)", () => {
 		let signedIn = false;
 		let writtenBeforeSignIn = -1;
 		const store = createStore(orm(guest, note), {
+			outboxScope,
 			storage,
 			retry: { minMs: 10, maxMs: 50 },
 			gate: async () => {

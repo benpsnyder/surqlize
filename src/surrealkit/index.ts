@@ -23,17 +23,25 @@ import type {
 	TableDescriptor,
 } from "effect-surrealkit";
 import { NoneAsAbsent } from "effect-surrealkit";
-import { layerSurreal, type SurrealClient } from "effect-surrealkit/client";
+import {
+	layerSurreal,
+	type StatementScopeError,
+	type StatementUnsupported,
+	type SurrealClient,
+	withScopedTransaction,
+} from "effect-surrealkit/client";
 import type {
 	DateTime,
 	Decimal,
 	Duration,
 	RecordId,
 	Surreal,
+	TransactionFailure,
 	Uuid,
 } from "surrealdb";
-import { isVersionSupported } from "surrealdb";
 import { OrmError } from "../error";
+import type { TransactionOpener } from "../query/scoped";
+import { type ExternalSchema, external } from "../schema/ddl/ownership";
 import {
 	type DescriptorCodecs,
 	type DescriptorKey,
@@ -62,6 +70,7 @@ import {
 	type UnionType,
 	type UuidType,
 } from "../types";
+import { verifiedServer } from "../utils/server-version";
 
 // Declaration emit needs public names for inferred fromTable() results.
 export { EdgeSchema, TableSchema };
@@ -263,17 +272,18 @@ type EdgeTables<S extends readonly Schema.Top[]> =
 export type TableOf<
 	D extends TableDescriptor,
 	V extends Visibility = "select",
-> = D extends {
-	readonly type: "relation";
-	readonly edge: infer E extends EdgeDescriptor;
-}
-	? EdgeSchema<
-			EdgeTables<E["in"]>,
-			D["name"],
-			EdgeTables<E["out"]>,
-			FieldsOf<D, V>
-		>
-	: TableSchema<D["name"], FieldsOf<D, V>, unknown>;
+> = ExternalSchema &
+	(D extends {
+		readonly type: "relation";
+		readonly edge: infer E extends EdgeDescriptor;
+	}
+		? EdgeSchema<
+				EdgeTables<E["in"]>,
+				D["name"],
+				EdgeTables<E["out"]>,
+				FieldsOf<D, V>
+			>
+		: TableSchema<D["name"], FieldsOf<D, V>, unknown>);
 
 /** The surqlize tables of a generated store, by name: a schema map for `orm()`. */
 export type TablesOf<
@@ -488,11 +498,7 @@ function checkVisibleRead(
 		!Object.values(descriptor.fieldPermissions ?? {}).some(conditionalChildren)
 	)
 		return;
-	if (
-		!version ||
-		!/^(?:surrealdb-)?\d+\.\d+\.\d+(?:\+[a-z0-9.-]+)?$/i.test(version) ||
-		!isVersionSupported(version, "3.1.6")
-	)
+	if (!verifiedServer(version, "3.1.6"))
 		throw new OrmError(
 			"Nested field permissions require a verified server version from 3.1.6. Pass serverVersion from the connected client or select only public fields.",
 		);
@@ -578,14 +584,16 @@ export function fromTable(
 	checkVisibleRead(descriptor, visibility, options?.serverVersion);
 	const fields = fieldsOf(descriptor, visibility);
 	if (descriptor.type === "relation" && descriptor.edge !== undefined) {
-		return edge(
-			edgeTables(descriptor.edge.in, descriptor.name),
-			descriptor.name,
-			edgeTables(descriptor.edge.out, descriptor.name),
-			fields,
+		return external(
+			edge(
+				edgeTables(descriptor.edge.in, descriptor.name),
+				descriptor.name,
+				edgeTables(descriptor.edge.out, descriptor.name),
+				fields,
+			),
 		);
 	}
-	return table(descriptor.name, fields);
+	return external(table(descriptor.name, fields));
 }
 
 /**
@@ -646,3 +654,15 @@ export const layer = <A, E, R>(
 	surreal: Layer.Layer<A | Surreal, E, R>,
 ): Layer.Layer<A | Surreal | SurrealClient, E, R> =>
 	Layer.provideMerge(clientLayer, surreal);
+
+/** Use with db.transactionWith(kitTransaction, body). The explicit signature preserves
+ * Kit's scope and capability failures when TypeScript infers the error of the generic opener.
+ */
+export const kitTransaction: TransactionOpener<
+	TransactionFailure | StatementScopeError | StatementUnsupported
+> = withScopedTransaction;
+export {
+	type HandoffIssue,
+	handoffSchema,
+	SchemaHandoffError,
+} from "./handoff";

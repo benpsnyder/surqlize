@@ -55,6 +55,20 @@ import {
 import { type LiveQuery, registerLive } from "../query/live";
 import type { AnyConnection } from "../query/request";
 import {
+	modelAttempts,
+	queryOn,
+	type ScopedBody,
+	scopedTransaction,
+	type TransactionOpener,
+} from "../query/scoped";
+
+export type {
+	ScopedBody,
+	ScopedQueries,
+	TransactionOpener,
+} from "../query/scoped";
+
+import {
 	type AnyTable,
 	type MappedTables,
 	type ModelRegistry,
@@ -215,12 +229,17 @@ export class EffectOrm<T extends AnyTable[] = AnyTable[]> {
 		const request = query.requestOptions;
 		return on === undefined
 			? onSurreal((port) => executeQuery(query, port, request))
-			: executeQuery(
-					query,
-					{
-						query: (text, bindings) => on.query(new BoundQuery(text, bindings)),
-					},
-					request,
+			: Effect.flatMap(
+					build(() => queryOn(query, on)),
+					(scoped) =>
+						executeQuery(
+							scoped,
+							{
+								query: (text, bindings) =>
+									on.query(new BoundQuery(text, bindings)),
+							},
+							request,
+						),
 				);
 	}
 
@@ -260,7 +279,27 @@ export class EffectOrm<T extends AnyTable[] = AnyTable[]> {
 		| Capability.Transactions
 		| Surreal
 	> {
-		return executeTransaction(body, options);
+		return modelAttempts(this.builders, (start) =>
+			executeTransaction<A, E, R>((tx) => {
+				start(tx);
+				return body(tx);
+			}, options),
+		);
+	}
+
+	/** Join typed statements and ORM builders under one externally supplied opener. */
+	transactionWith<A, E, R, F>(
+		open: TransactionOpener<F>,
+		body: ScopedBody<A, E, R>,
+		options?: TransactionOptions,
+	): Effect.Effect<
+		A,
+		E | F,
+		| Exclude<R, Transaction<TransactionRegion>>
+		| Surreal
+		| Capability.Transactions
+	> {
+		return scopedTransaction(this.builders, open, body, options);
 	}
 
 	/**
