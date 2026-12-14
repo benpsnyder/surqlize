@@ -1,3 +1,4 @@
+import { OrmError } from "../error";
 import { computedFields, renderingOrmOver } from "../schema/ddl/computed";
 import {
 	type DefinableSchema,
@@ -12,6 +13,7 @@ import { flattenFields } from "../schema/ddl/flatten";
 import { defineIndex } from "../schema/ddl/index-ddl";
 import { EdgeSchema } from "../schema/edge";
 import { canonicalise } from "./canonical";
+import { type ExistingRows, existingRowsDiff } from "./existing-rows";
 import type { CurrentSchema, CurrentTable } from "./introspect";
 import { redactSecrets, restoreStatement } from "./secrets";
 
@@ -62,6 +64,8 @@ export interface Diff {
 
 /** How to treat things in the database that the schema does not mention. */
 export interface DiffOptions {
+	/** Explicit 4.x phase. Review with plan and apply with migrate. */
+	existingRows?: ExistingRows;
 	/**
 	 * Drop tables and fields the schema no longer declares.
 	 *
@@ -88,6 +92,13 @@ export function diff(
 	const drafts: Draft[] = [];
 	const schemas = definitions.filter(isTableSchema);
 	const entities = definitions.filter(isDatabaseEntity);
+	if (options.existingRows) {
+		const schema = schemas[0];
+		const stored = current.tables[options.existingRows.table];
+		if (!schema || !stored || definitions.length !== 1 || options.removeMissing)
+			throw new OrmError("Review one existing table without removeMissing");
+		return existingRowsDiff(schema, stored, options.existingRows);
+	}
 	const declared = new Set(schemas.map((s) => s.tb));
 	// A typed permission rule resolves record links against the declared tables,
 	// as `generateSchema` does against the ORM's, so both render the same text.

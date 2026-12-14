@@ -3,6 +3,7 @@ import { type CallFailure, RecordId } from "surrealdb";
 import type { QueryConnection } from "../query/request";
 import type { DefinableSchema } from "../schema/ddl/define";
 import type { DatabaseEntity } from "../schema/ddl/entities";
+import { verifiedServer } from "../utils/server-version";
 import { type Diff, type DiffOptions, diff } from "./diff";
 import {
 	attempt,
@@ -16,6 +17,7 @@ import {
 	sendThrough,
 	serverVersion,
 } from "./errors";
+import { requirePriorStep } from "./existing-rows";
 import {
 	applyHistory,
 	HISTORY_MARKER,
@@ -76,6 +78,13 @@ export function plan(
 	return Effect.runPromise(planWith(sendThrough(surreal), schemas, options));
 }
 
+/** Existing-row rewrites must carry their reviewed preview on both APIs. */
+export type Approval<O extends DiffOptions> = O extends {
+	existingRows: NonNullable<DiffOptions["existingRows"]>;
+}
+	? [expected: MigrationPlan]
+	: [expected?: MigrationPlan];
+
 /**
  * Bring the database in line with the schema, recording what was done.
  *
@@ -85,14 +94,14 @@ export function plan(
  * @param surreal - A session pointed at the target namespace and database
  * @param schemas - The tables and edges the schema declares
  * @param options - How to treat undeclared tables and fields
- * @param expected - An optional preview. A changed plan is refused.
+ * @param expected - A reviewed preview, required for existing-row changes. A changed plan is refused.
  * @returns The migration that was recorded, or null when nothing needed doing
  */
-export function migrate(
+export function migrate<Options extends DiffOptions = DiffOptions>(
 	surreal: QueryConnection,
 	schemas: (DefinableSchema | DatabaseEntity)[],
-	options: DiffOptions = {},
-	expected?: MigrationPlan,
+	options?: Options,
+	...[expected]: Approval<Options>
 ): Promise<AppliedMigration | null> {
 	return Effect.runPromise(
 		migrateWith(
@@ -153,7 +162,12 @@ const planAgainst = (
 	snapshot: HistorySnapshot,
 ) =>
 	Effect.map(
-		attempt(() => diff(schemas, current, options)),
+		attempt(() => {
+			const result = diff(schemas, current, options);
+			const op = options.existingRows;
+			if (op) requirePriorStep(current.tables[op.table], op, snapshot.head?.up);
+			return result;
+		}),
 		(result) => ({
 			...result,
 			hasChanges: result.up.length > 0,
@@ -193,6 +207,24 @@ function matchesEntry(actual: AppliedMigration, expected: AppliedMigration) {
 	return JSON.stringify(fields(actual)) === JSON.stringify(fields(expected));
 }
 
+const reviewedExistingRows = (
+	expected?: MigrationPlan,
+	version?: Effect.Effect<string | undefined, CallFailure>,
+) =>
+	Effect.gen(function* () {
+		const release = version ? yield* version : undefined;
+		if (
+			!expected ||
+			!verifiedServer(release, "4.0.0") ||
+			!/^(?:surrealdb-)?4\./.test(release ?? "")
+		)
+			return yield* Effect.fail(
+				migratorOrmError(
+					"Existing rows require a reviewed preview and a 4.x server",
+				),
+			);
+	});
+
 /** {@link migrate}, sending through `send`. Capture the revision before reading the schema. */
 export const migrateWith = (
 	send: Send,
@@ -214,6 +246,7 @@ export const migrateWith = (
 		if (expected && !matchesPlan(pending, expected))
 			return yield* Effect.fail(changed());
 		if (!pending.hasChanges) return null;
+		if (options.existingRows) yield* reviewedExistingRows(expected, version);
 		const empty = yield* checkSearch(
 			send,
 			pending.up,

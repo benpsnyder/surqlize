@@ -33,6 +33,7 @@ import {
 import { type CurrentSchema, introspectWith } from "./introspect";
 import {
 	type AppliedMigration,
+	type Approval,
 	appliedWith,
 	type MigrationPlan,
 	migrateWith,
@@ -61,10 +62,10 @@ export const plan = (
  * @param schemas - The tables and edges the schema declares
  * @param options - How to treat undeclared tables and fields
  */
-export const migrate = (
+export const migrate = <Options extends DiffOptions = DiffOptions>(
 	schemas: (DefinableSchema | DatabaseEntity)[],
-	options: DiffOptions = {},
-	expected?: MigrationPlan,
+	options?: Options,
+	...[expected]: Approval<Options>
 ): Effect.Effect<AppliedMigration | null, MigrateFailure, Surreal> =>
 	Surreal.use((db) =>
 		migrateWith(sendOn(db), schemas, options, expected, db.version),

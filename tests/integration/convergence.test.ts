@@ -13,7 +13,8 @@ import {
 	storedFunction,
 } from "../../src/schema/ddl/entities";
 import { atLeast, serverVersion } from "../helpers/db";
-import { SURREALDB_4_CHANGED, testUnless, withTestDb } from "./setup";
+import { carry } from "./rename-journey";
+import { withTestDb } from "./setup";
 
 /** The answer of one statement that returns rows of `fields`. */
 const rowsOf = <const Fields extends Schema.Struct.Fields>(fields: Fields) =>
@@ -551,71 +552,71 @@ describe("Defaults converge and mean what they say", () => {
 describe("Renaming a field that an index covers", () => {
 	const db = withTestDb({ perTest: true });
 
-	testUnless(surreal4, SURREALDB_4_CHANGED.fieldChange)(
-		"repoints the index in the same migration",
-		async () => {
-			const before = table("user", { full_name: t.string() }).index("by_name", {
-				fields: ["full_name"],
-				unique: true,
-			});
+	test("repoints the index in the same migration", async () => {
+		const before = table("user", { full_name: t.string() }).index("by_name", {
+			fields: ["full_name"],
+			unique: true,
+		});
 
-			const first = diff([before], await introspect(db().surreal));
-			await db().surreal.query(first.up.join("\n"));
-			await db().surreal.query("CREATE user SET full_name = 'Ada';");
+		const first = diff([before], await introspect(db().surreal));
+		await db().surreal.query(first.up.join("\n"));
+		await db().surreal.query("CREATE user SET full_name = 'Ada';");
 
-			const after = table("user", { name: t.string().was("full_name") }).index(
-				"by_name",
-				{ fields: ["name"], unique: true },
-			);
+		const after = table("user", { name: t.string().was("full_name") }).index(
+			"by_name",
+			{ fields: ["name"], unique: true },
+		);
 
+		if (surreal4) await carry(db().surreal, after, "full_name", "name");
+		else {
 			const second = diff([after], await introspect(db().surreal));
 			await db().surreal.query(second.up.join("\n"));
+		}
 
-			const [info] = await db().surreal.query("INFO FOR TABLE user;", {
-				decoder: TableInfo,
-			});
+		const [info] = await db().surreal.query("INFO FOR TABLE user;", {
+			decoder: TableInfo,
+		});
 
-			expect(info.indexes.by_name).toContain("FIELDS name");
-			expect(info.indexes.by_name).not.toContain("full_name");
-		},
-	);
+		expect(info.indexes.by_name).toContain("FIELDS name");
+		expect(info.indexes.by_name).not.toContain("full_name");
+	});
 
-	testUnless(surreal4, SURREALDB_4_CHANGED.fieldChange)(
-		"keeps the data and the index's guarantee",
-		async () => {
-			const before = table("user", { full_name: t.string() }).index("by_name", {
-				fields: ["full_name"],
-				unique: true,
-			});
+	test("keeps the data and the index's guarantee", async () => {
+		const before = table("user", { full_name: t.string() }).index("by_name", {
+			fields: ["full_name"],
+			unique: true,
+		});
 
-			await db().surreal.query(
-				diff([before], await introspect(db().surreal)).up.join("\n"),
-			);
-			await db().surreal.query("CREATE user SET full_name = 'Ada';");
+		await db().surreal.query(
+			diff([before], await introspect(db().surreal)).up.join("\n"),
+		);
+		await db().surreal.query("CREATE user SET full_name = 'Ada';");
 
-			const after = table("user", { name: t.string().was("full_name") }).index(
-				"by_name",
-				{ fields: ["name"], unique: true },
-			);
+		const after = table("user", { name: t.string().was("full_name") }).index(
+			"by_name",
+			{ fields: ["name"], unique: true },
+		);
 
+		if (surreal4) await carry(db().surreal, after, "full_name", "name");
+		else {
 			await db().surreal.query(
 				diff([after], await introspect(db().surreal)).up.join("\n"),
 			);
+		}
 
-			const [rows] = await db().surreal.query("SELECT name FROM user;", {
-				decoder: rowsOf({ name: Schema.String }),
-			});
-			expect(rows?.[0]?.name).toBe("Ada");
+		const [rows] = await db().surreal.query("SELECT name FROM user;", {
+			decoder: rowsOf({ name: Schema.String }),
+		});
+		expect(rows?.[0]?.name).toBe("Ada");
 
-			// The rebuilt index still rejects a duplicate
-			const duplicate = await db()
-				.surreal.query("CREATE user SET name = 'Ada';")
-				.then(() => null)
-				.catch((reason: unknown) => String(reason));
+		// The rebuilt index still rejects a duplicate
+		const duplicate = await db()
+			.surreal.query("CREATE user SET name = 'Ada';")
+			.then(() => null)
+			.catch((reason: unknown) => String(reason));
 
-			expect(duplicate).toContain("already contains");
-		},
-	);
+		expect(duplicate).toContain("already contains");
+	});
 
 	test("an index the schema does not declare is left dangling", async () => {
 		// Worth pinning because it is a trap rather than a bug in the migrator:

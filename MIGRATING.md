@@ -27,6 +27,34 @@ To approve exactly what you reviewed, pass the result of `plan` as the final arg
 
 If the connection closes during a migration or undo, the database may have committed the change. Reconnect and check the schema, history and affected rows before deciding what to do. Reinstalling an old package cannot restore a database. To go back to an old writer, restore the compatible database backup, code, generated files and lockfile together, then reconcile later writes.
 
+### Renaming a populated string field on 4.x
+
+On a populated SCHEMAFULL table, a new required field needs an existing-row migration. Use the following narrow path for one required string, optionally protected by one synchronous unique index. Declare the destination with `.was("username")`. Keep the table and grants unchanged. Other fields, custom grants, events, a differently shaped index or an unsupported conversion need a separate authored migration.
+
+Stop application writers, back up and verify a restore first. Run each phase separately with its own preview. For example, start the copy with the following options.
+
+```ts
+import { t, table } from "surqlize";
+import { plan, migrate } from "surqlize/migrate";
+
+const account = table("account", { displayName: t.string().was("username") });
+const copy = {
+  existingRows: {
+    kind: "rename-string", table: "account",
+    from: "username", to: "displayName", phase: "copy",
+  },
+} as const;
+const preview = await plan(client, [account], copy);
+// Inspect preview.up and preview.down and confirm the database and history.
+await migrate(client, [account], copy, preview);
+```
+
+1. The `copy` phase creates the required field, fills it from the old one and checks equality before committing. The original field and index remain available. A transient empty string only exists inside the transaction.
+2. If the table has a unique index, declare that index on the target and review a new `repoint` plan. The server builds the index from committed values. Verify that a duplicate is still refused.
+3. The `retire` plan checks both columns again before removing the original. Verify values and permissions on a second session and require an empty follow-up plan. Roll back in reverse order using the reviewed history entries.
+
+Between steps and after each reversal, observe `(INFO FOR TABLE account).migrations.progress` until it is absent. Recheck the populated rows and index before proceeding. A conflict requires a fresh review. A missing reply requires checking the actual history and catalog first. Never run individual statements from a preview manually. The public migration call keeps the rewrite, guard checks and history update together. On 3.x use the normal rename path. The 4.x option requires an identified server version.
+
 ### Changing a full-text analyzer
 
 Pause other writers while changing the schema. On a populated table, changing an analyzer under its existing name can change tokenization while the old search terms remain indexed. Use a new analyzer name. On 3.x a synchronous index build can only see a previously committed analyzer. A background build can report success before the index works.

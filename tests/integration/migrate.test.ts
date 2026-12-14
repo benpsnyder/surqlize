@@ -11,7 +11,8 @@ import {
 } from "../../src/migrator/migrate";
 import { access } from "../../src/schema/ddl/entities";
 import { atLeast, serverVersion } from "../helpers/db";
-import { SURREALDB_4_CHANGED, testUnless, withTestDb } from "./setup";
+import { carry, rewritten } from "./rename-journey";
+import { withTestDb } from "./setup";
 
 const surreal4 = atLeast(await serverVersion(), 4, 0);
 
@@ -273,31 +274,34 @@ describe("Applying and reversing migrations", () => {
 		);
 	});
 
-	testUnless(surreal4, SURREALDB_4_CHANGED.fieldChange)(
-		"a rename round-trips through migrate and rollback",
-		async () => {
-			await migrate(db().surreal, [table("account", { username: t.string() })]);
-			await db().surreal.query("CREATE account:1 SET username = 'alice';");
+	test("a rename round-trips through migrate and rollback", async () => {
+		await migrate(db().surreal, [table("account", { username: t.string() })]);
+		await db().surreal.query("CREATE account:1 SET username = 'alice';");
 
-			await migrate(db().surreal, [
-				table("account", { displayName: t.string().was("username") }),
-			]);
+		const target = table("account", {
+			displayName: t.string().was("username"),
+		});
+		if (surreal4) await carry(db().surreal, target, "username", "displayName");
+		else await migrate(db().surreal, [target]);
 
-			const [renamed] = await db().surreal.query(
-				"SELECT displayName FROM account;",
-				{ decoder: DisplayNames },
-			);
-			expect(renamed[0]?.displayName).toBe("alice");
-
+		const [renamed] = await db().surreal.query(
+			"SELECT displayName FROM account;",
+			{ decoder: DisplayNames },
+		);
+		expect(renamed[0]?.displayName).toBe("alice");
+		if (surreal4) {
 			await rollback(db().surreal);
+			await rewritten(db().surreal, "account");
+		}
 
-			const [restored] = await db().surreal.query(
-				"SELECT username FROM account;",
-				{ decoder: Usernames },
-			);
-			expect(restored[0]?.username).toBe("alice");
-		},
-	);
+		await rollback(db().surreal);
+
+		const [restored] = await db().surreal.query(
+			"SELECT username FROM account;",
+			{ decoder: Usernames },
+		);
+		expect(restored[0]?.username).toBe("alice");
+	});
 });
 
 describe("Access keys", () => {
