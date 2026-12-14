@@ -1,5 +1,5 @@
-import { beforeAll, describe, test } from "bun:test";
-import { expectCompletions, warmCompletions } from "./harness";
+import { describe } from "bun:test";
+import { completionTests } from "./harness";
 
 const SCHEMA = `
 import { edge, orm, t, table } from "./src";
@@ -15,42 +15,44 @@ const db = orm(client, user, post, authored);
 void [db, RecordId];
 `;
 
-beforeAll(() => warmCompletions(SCHEMA));
+const check = completionTests(SCHEMA);
 
 describe("table-name autocomplete on query builders", () => {
 	const tables = ["user", "post", "authored"];
 
-	test("select suggests every table", () => {
-		expectCompletions(`db.select("|")`).toSuggestExactly(...tables);
+	check("select suggests every table", `db.select("|")`, (suggestions) => {
+		suggestions.toSuggestExactly(...tables);
 	});
 
-	test("create suggests every table", () => {
-		expectCompletions(`db.create("|")`).toSuggestExactly(...tables);
+	check("create suggests every table", `db.create("|")`, (suggestions) => {
+		suggestions.toSuggestExactly(...tables);
 	});
 
-	test("insert suggests every table", () => {
-		expectCompletions(`db.insert("|")`).toSuggestExactly(...tables);
+	check("insert suggests every table", `db.insert("|")`, (suggestions) => {
+		suggestions.toSuggestExactly(...tables);
 	});
 
-	test("update suggests every table", () => {
-		expectCompletions(`db.update("|")`).toSuggestExactly(...tables);
+	check("update suggests every table", `db.update("|")`, (suggestions) => {
+		suggestions.toSuggestExactly(...tables);
 	});
 
-	test("delete suggests every table", () => {
-		expectCompletions(`db.delete("|")`).toSuggestExactly(...tables);
+	check("delete suggests every table", `db.delete("|")`, (suggestions) => {
+		suggestions.toSuggestExactly(...tables);
 	});
 
-	test("upsert suggests every table", () => {
-		expectCompletions(`db.upsert("|")`).toSuggestExactly(...tables);
+	check("upsert suggests every table", `db.upsert("|")`, (suggestions) => {
+		suggestions.toSuggestExactly(...tables);
 	});
 
-	test("live suggests every table", () => {
-		expectCompletions(`db.live("|")`).toSuggestExactly(...tables);
+	check("live suggests every table", `db.live("|")`, (suggestions) => {
+		suggestions.toSuggestExactly(...tables);
 	});
 
-	test("relate suggests the edge name", () => {
-		expectCompletions(
-			`db.relate("|", new RecordId("user", "a"), new RecordId("post", "b"))`,
-		).toSuggest("authored");
-	});
+	check(
+		"relate suggests the edge name",
+		`db.relate("|", new RecordId("user", "a"), new RecordId("post", "b"))`,
+		(suggestions) => {
+			suggestions.toSuggest("authored");
+		},
+	);
 });

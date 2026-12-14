@@ -1,3 +1,4 @@
+import { beforeAll, test } from "bun:test";
 import * as ts from "typescript";
 
 /**
@@ -11,33 +12,9 @@ import * as ts from "typescript";
  * constraining the type parameter directly — see `GraphArgs` in
  * `src/schema/traversal.ts`).
  *
- * Each test file injects its own schema via `warmCompletions(schema)` in a
- * `beforeAll`, so suites are self-contained and can use whatever tables/edges
- * they need. The schema is a source preamble — imports plus table/edge/orm
- * setup — and is prepended to every snippet. Because the fixture is rooted at
- * the repo root, preambles import the library via `./src` (and `surrealdb`).
- *
- * ```ts
- * const SCHEMA = `
- *   import { RecordId } from "surrealdb";
- *   import type { testClient } from "./tests/unit/client";
- *   import { edge, orm, t, table } from "./src";
- *   const user = table("user", { name: t.string() });
- *   const post = table("post", { title: t.string() });
- *   const authored = edge("user", "authored", "post", {});
- *   declare const client: Awaited<ReturnType<typeof testClient>>;
- *   const db = orm(client, user, post, authored);
- *   void [db, RecordId];
- * `;
- *
- * beforeAll(() => warmCompletions(SCHEMA));
- *
- * test("…", () => {
- *   expectCompletions(`db.value(new RecordId("user", "x")).out("|")`)
- *     .toSuggest("authored")
- *     .notToSuggest("tagged");
- * });
- * ```
+ * Register each file's snippets before running its tests. Each expression has
+ * its own virtual module so unfinished syntax cannot affect another case. The
+ * service can share one program and type checker across the entire suite.
  *
  * Put the caret marker `|` where the cursor would be — usually inside an empty
  * string argument: `.out("|")`. Snippets are expressions (wrapped in `void (…)`)
@@ -49,8 +26,11 @@ const DEFAULT_MARKER = "|";
 /** Schema preamble for the current test file, set by `warmCompletions`. */
 let currentSchema: string | null = null;
 
-let cached: { query: (source: string, position: number) => string[] } | null =
-	null;
+let cached: {
+	add: (source: string) => string;
+	warm: () => void;
+	query: (source: string, position: number) => string[];
+} | null = null;
 
 function service() {
 	if (cached) return cached;
@@ -64,19 +44,24 @@ function service() {
 	const { config } = ts.readConfigFile(configPath, ts.sys.readFile);
 	const { options } = ts.parseJsonConfigFileContent(config, ts.sys, rootDir);
 
-	// A virtual fixture at the repo root (never written to disk, so it never
-	// reaches `tsc`); rooting it here lets preambles import the library as
-	// `./src` and `surrealdb` from `node_modules`.
-	const fixturePath = `${rootDir}/__completion_fixture__.ts`;
-
-	let text = "";
-	let version = 0;
-
+	// Keep one immutable virtual file per distinct source. File names are never
+	// reused for different text, so only adding a root changes the project.
+	const paths = new Map<string, string>();
+	const files = new Map<string, string>();
+	const add = (source: string) => {
+		const known = paths.get(source);
+		if (known) return known;
+		const file = `${rootDir}/__completion_fixture_${files.size}.ts`;
+		paths.set(source, file);
+		files.set(file, source);
+		return file;
+	};
 	const host: ts.LanguageServiceHost = {
-		getScriptFileNames: () => [fixturePath],
-		getScriptVersion: (f) => (f === fixturePath ? String(version) : "0"),
+		getScriptFileNames: () => [...files.keys()],
+		getProjectVersion: () => String(files.size),
+		getScriptVersion: () => "0",
 		getScriptSnapshot: (f) => {
-			const content = f === fixturePath ? text : ts.sys.readFile(f);
+			const content = files.get(f) ?? ts.sys.readFile(f);
 			return content === undefined
 				? undefined
 				: ts.ScriptSnapshot.fromString(content);
@@ -84,8 +69,8 @@ function service() {
 		getCurrentDirectory: () => rootDir,
 		getCompilationSettings: () => options,
 		getDefaultLibFileName: (o) => ts.getDefaultLibFilePath(o),
-		fileExists: (f) => f === fixturePath || ts.sys.fileExists(f),
-		readFile: (f) => (f === fixturePath ? text : ts.sys.readFile(f)),
+		fileExists: (f) => files.has(f) || ts.sys.fileExists(f),
+		readFile: (f) => files.get(f) ?? ts.sys.readFile(f),
 		readDirectory: ts.sys.readDirectory,
 		directoryExists: ts.sys.directoryExists,
 		getDirectories: ts.sys.getDirectories,
@@ -94,9 +79,12 @@ function service() {
 	const ls = ts.createLanguageService(host, ts.createDocumentRegistry());
 
 	cached = {
+		add,
+		warm: () => {
+			ls.getProgram();
+		},
 		query(source, position) {
-			text = source;
-			version++;
+			const fixturePath = add(source);
 			const info = ls.getCompletionsAtPosition(
 				fixturePath,
 				position,
@@ -151,14 +139,35 @@ function build(code: string, opts?: CompletionOptions) {
 	};
 }
 
-/**
- * Inject the schema for this test file and build the program once. Call from a
- * `beforeAll`. The `schema` is a source preamble (imports + table/edge/orm
- * setup) prepended to every snippet; import the library via `./src`.
- */
-export function warmCompletions(schema: string): void {
+/** Initialize the service for a file, including any snippets known in advance. */
+export function warmCompletions(
+	schema: string,
+	snippets: Iterable<string> = [],
+): void {
 	currentSchema = schema;
-	service().query(schema, schema.length);
+	service().add(schema);
+	for (const code of snippets) service().add(build(code).source);
+	// Load the program without asking for unrelated global suggestions.
+	service().warm();
+}
+
+/** Collect inputs at registration. The completion query and each assertion still
+ * run inside the named test, with that test's own timeout. */
+export function completionTests(schema: string) {
+	const snippets = new Set<string>();
+	beforeAll(() => warmCompletions(schema, snippets));
+	return (
+		title: string,
+		source: string | readonly [string, ...string[]],
+		verify: (actual: CompletionAssertions) => void,
+	) => {
+		const inputs = typeof source === "string" ? [source] : source;
+		for (const code of inputs) snippets.add(code);
+		test(title, () => {
+			for (const code of inputs)
+				verify(expectCompletions(code, { preamble: schema }));
+		});
+	};
 }
 
 /** The raw completion entry names offered at the marker. */
