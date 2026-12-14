@@ -828,7 +828,15 @@ export class SelectQuery<
 		hoisted: HoistedSort[],
 	): string {
 		const hoist = (sql: string) => {
-			const alias = `__order_${hoisted.length}`;
+			let alias = `__order_${hoisted.length}`;
+			if (this._split?.length) {
+				const stored = resolveSubjectSchema(this[__ctx].orm, this.tb).schema;
+				while (
+					Object.hasOwn(stored, alias) ||
+					this._entryFields?.some(([key]) => key === alias)
+				)
+					alias += "_";
+			}
 			hoisted.push({ alias, sql });
 			return alias;
 		};
@@ -955,19 +963,29 @@ export class SelectQuery<
 		return withHoisted(all, hoisted);
 	}
 
-	/** The SPLIT and GROUP clauses, which come after WHERE and before ORDER BY. */
-	private displayGrouping(): string {
-		let clauses = "";
-		if (this._split && this._split.length > 0)
-			clauses += /* surql */ ` SPLIT ${this._split.map(escapeIdiomPath).join(", ")}`;
-
+	/** Split before projection or sorting. On 4.x an alias can hide the split
+	 * field, and a sort key omitted beside SPLIT is unavailable to ORDER BY.
+	 * Empty arrays can survive SPLIT as a row, but have no element to return.
+	 */
+	private displaySource(ctx: DisplayContext, thing: string): string {
+		const where = this._filter?.[__display](ctx);
+		if (this._split?.length) {
+			const paths = this._split.map(escapeIdiomPath);
+			const nonempty = paths.map((path) => `${path} != []`).join(" AND ");
+			const filter = where ? `(${where}) AND ${nonempty}` : nonempty;
+			const source = `${thing} WHERE ${filter} SPLIT ${paths.join(", ")}`;
+			return this._entry || this._orderBy?.length
+				? `(SELECT * FROM ${source})`
+				: source;
+		}
+		let source = where ? `${thing} WHERE ${where}` : thing;
 		if (this._groupBy) {
-			clauses +=
+			source +=
 				this._groupBy === "ALL"
 					? " GROUP ALL"
-					: /* surql */ ` GROUP BY ${this._groupBy.map(escapeIdiomPath).join(", ")}`;
+					: ` GROUP BY ${this._groupBy.map(escapeIdiomPath).join(", ")}`;
 		}
-		return clauses;
+		return source;
 	}
 
 	/** FETCH runs on the projected object. Follow a selected link to its output
@@ -1024,12 +1042,8 @@ export class SelectQuery<
 			hoisted,
 			thing,
 		);
-		let query = /* surql */ `SELECT ${predicates} FROM ${this._only ? "ONLY " : ""}${thing}`;
-
-		if (this._filter)
-			query += /* surql */ ` WHERE ${this._filter[__display](ctx)}`;
-
-		query += this.displayGrouping();
+		const source = this.displaySource(ctx, thing);
+		let query = /* surql */ `SELECT ${predicates} FROM ${this._only ? "ONLY " : ""}${source}`;
 		query += orderBy;
 
 		if (limit) query += /* surql */ ` LIMIT ${limit}`;

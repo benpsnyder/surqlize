@@ -26,8 +26,6 @@ export const ENGINE_LACKS = {
 export const SURREALDB_4_CHANGED = {
 	fieldChange:
 		"SurrealDB 4.0 refuses to change a field of a SCHEMAFULL table that has rows without MIGRATE EXISTING ROWS",
-	splitAlias: "SurrealDB 4.0 refuses SPLIT on a field the selection renames",
-	splitOrder: "SurrealDB 4.0 orders split rows by a hoisted alias differently",
 } as const;
 
 type Rest<T> = T extends (label: string, ...rest: infer R) => unknown

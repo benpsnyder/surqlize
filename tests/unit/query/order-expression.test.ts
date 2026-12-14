@@ -135,7 +135,7 @@ describe("ORDER BY an expression", () => {
 		);
 
 		expect(sql).toContain(
-			"SELECT *, vector::magnitude(embedding) AS __order_0 OMIT __order_0 FROM $_v0 SPLIT embedding ORDER BY __order_0 DESC",
+			"SELECT *, vector::magnitude(embedding) AS __order_0 OMIT __order_0 FROM (SELECT * FROM $_v0 WHERE embedding != [] SPLIT embedding) ORDER BY __order_0 DESC",
 		);
 	});
 
@@ -218,7 +218,7 @@ describe("ORDER BY beside a returned object", () => {
 		);
 
 		expect(sql).toBe(
-			"(SELECT tags AS tags, title AS title, age AS __order_0 OMIT __order_0 FROM $_v0 SPLIT tags ORDER BY __order_0 DESC)",
+			"(SELECT tags AS tags, title AS title, age AS __order_0 OMIT __order_0 FROM (SELECT * FROM $_v0 WHERE tags != [] SPLIT tags) ORDER BY __order_0 DESC)",
 		);
 	});
 
