@@ -102,7 +102,23 @@ describe("the manifest of a package ref installs with no build", () => {
 		]);
 	});
 
-	test("surqlize's own manifest is refused as it is, and taken once its scripts and development dependencies are gone", () => {
+	test("removing source overrides leaves invalid runtime dependencies visible", () => {
+		const manifest = {
+			overrides: { surrealdb: "github:example/sdk#dev" },
+			dependencies: { local: "workspace:^" },
+		};
+		expect(manifestProblems(manifest)).toEqual([
+			"overrides are kept",
+			"dependencies.local is workspace:^, not from npm",
+		]);
+		const packed = refManifest(manifest);
+		expect(packed).toEqual({ dependencies: manifest.dependencies });
+		expect(manifestProblems(packed)).toEqual([
+			"dependencies.local is workspace:^, not from npm",
+		]);
+	});
+
+	test("surqlize keeps its public entry points and peers without source-only fields", () => {
 		const manifest = JSON.parse(
 			readFileSync(resolve(root, "package.json"), "utf8"),
 		);
@@ -110,11 +126,16 @@ describe("the manifest of a package ref installs with no build", () => {
 		expect(manifestProblems(manifest)).toContain("devDependencies are kept");
 		const packed = refManifest(manifest);
 		expect(manifestProblems(packed)).toEqual([]);
+		expect(packed).not.toHaveProperty("overrides");
 		expect(packed).not.toHaveProperty("scripts");
 		expect(packed).not.toHaveProperty("devDependencies");
 		expect(packed).toHaveProperty(
 			"peerDependencies",
 			manifest.peerDependencies,
+		);
+		expect(packed).toHaveProperty(
+			"peerDependenciesMeta",
+			manifest.peerDependenciesMeta,
 		);
 		expect(packed).toHaveProperty("exports", manifest.exports);
 		expect(packed).toHaveProperty("bin", manifest.bin);
