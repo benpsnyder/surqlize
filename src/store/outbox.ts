@@ -115,6 +115,7 @@ export class Outbox {
 		SubscriptionRef.make<readonly OutboxOp[]>(Object.freeze([])),
 	);
 	readonly #listeners = new Set<() => void>();
+	readonly #closed = Deferred.makeUnsafe<void>();
 	readonly #scope: OutboxScope;
 	readonly #owners: { shared: boolean };
 	#running: Promise<void> | undefined;
@@ -149,18 +150,23 @@ export class Outbox {
 	}
 
 	getSnapshot = (): readonly OutboxOp[] =>
-		this.#current() ? SubscriptionRef.getUnsafe(this.#state) : empty;
+		!this.#disposed && this.#current()
+			? SubscriptionRef.getUnsafe(this.#state)
+			: empty;
 
 	get changes(): Stream.Stream<readonly OutboxOp[]> {
-		return Stream.map(SubscriptionRef.changes(this.#state), (rows) =>
-			this.#current() ? rows : empty,
+		return SubscriptionRef.changes(this.#state).pipe(
+			Stream.map((rows) => (!this.#disposed && this.#current() ? rows : empty)),
+			Stream.interruptWhen(Deferred.await(this.#closed)),
 		);
 	}
 
 	subscribe = (listener: () => void): (() => void) => {
-		this.#listeners.add(listener);
+		if (this.#disposed) return () => {};
+		const lease = () => listener();
+		this.#listeners.add(lease);
 		return () => {
-			this.#listeners.delete(listener);
+			this.#listeners.delete(lease);
 		};
 	};
 
@@ -170,7 +176,7 @@ export class Outbox {
 
 	/** A snapshot for independent readback. The revision is a one-use decision. */
 	unresolved = (): readonly OutboxIssue[] =>
-		this.#current()
+		!this.#disposed && this.#current()
 			? this.#entries.flatMap((entry) => {
 					const issue =
 						entry.busy || entry.saving !== undefined
@@ -268,7 +274,7 @@ export class Outbox {
 				if (entry.saving === save) delete entry.saving;
 				if (folded) this.#changed();
 				else this.#generation++;
-				this.deps.onWrite?.();
+				if (!this.#disposed && this.#current()) this.deps.onWrite?.();
 				void this.flush();
 			},
 			(error) => {
@@ -392,6 +398,7 @@ export class Outbox {
 		const saved = new Map<string, Entry>();
 		const positions = new Set<number>();
 		for (const { seq, payload } of rows) {
+			if (this.#disposed) break;
 			if (!Number.isSafeInteger(seq) || seq < 1 || positions.has(seq))
 				throw new Error("Invalid outbox sequence");
 			positions.add(seq);
@@ -412,6 +419,7 @@ export class Outbox {
 	async #refresh() {
 		const generation = this.#generation;
 		const saved = await this.#read();
+		if (this.#disposed) return false;
 		// A concurrent append or resolution invalidates this entire view. A later
 		// pass will see both the new durable position and its predecessors.
 		if (generation !== this.#generation) {
@@ -451,9 +459,13 @@ export class Outbox {
 	}
 
 	#changed() {
+		if (this.#disposed) return;
 		this.#generation++;
 		setNow(this.#state, Object.freeze(this.#entries.map((e) => e.view)));
-		for (const listener of [...this.#listeners]) listener();
+		for (const listener of [...this.#listeners]) {
+			if (this.#disposed) break;
+			listener();
+		}
 	}
 
 	#online() {
@@ -603,9 +615,16 @@ export class Outbox {
 	}
 
 	dispose() {
+		if (this.#disposed) return;
 		this.#disposed = true;
 		clearTimeout(this.#timer);
 		this.#timer = undefined;
+		// Retire the observable view only. A send already accepted for
+		// dispatch must still settle its waiter and finish durable cleanup.
+		Deferred.doneUnsafe(this.#closed, Exit.void);
+		setNow(this.#state, empty);
+		for (const listener of this.#listeners) listener();
+		this.#listeners.clear();
 	}
 }
 

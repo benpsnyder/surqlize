@@ -81,7 +81,7 @@ export type StoreOptions = (
 	lifetime?: AbortSignal;
 	/** How long a query keeps running after its last subscriber leaves. Default 100. */
 	idleMs?: number;
-	/** How long to wait for further changes before reading a filtered query again. Default 20. */
+	/** How long to wait for further changes before a recovery read. Default 20. */
 	debounceMs?: number;
 	/** The first and the longest wait before sending a write again. Default 500 and 30000. */
 	retry?: { minMs?: number; maxMs?: number };
@@ -251,6 +251,10 @@ const hex = (buffer: ArrayBufferLike, offset = 0, length?: number): string =>
 		byte.toString(16).padStart(2, "0"),
 	).join("");
 
+function writeKey(op: OutboxOp): string {
+	return recordKeyOf(new RecordId(op.table, op.id as never));
+}
+
 /**
  * The key of a row, or `undefined` for one that is not a record: a projection
  * need not select `id`, or return an object at all.
@@ -414,7 +418,8 @@ export class Store<O extends Orm> {
 	 * one that is subscribed. For a store made for a short-lived scope, such as a
 	 * request or a test, so that it does not outlive it. A write that is on its
 	 * way ends as the database answers, but none is sent or retried after it.
-	 * Stored entries survive disposal. A new owner of the same queue must
+	 * The pending view becomes empty. Stored entries survive disposal.
+	 * A new owner of the same queue must
 	 * reconcile any uncertain outcomes before the affected records can advance.
 	 */
 	dispose(): void {
@@ -583,7 +588,7 @@ export class Store<O extends Orm> {
 
 	/** Record the result of an accepted write in every running query of its table. */
 	#acknowledge(op: OutboxOp, row: unknown): void {
-		const key = recordKeyOf(new RecordId(op.table, op.id as never));
+		const key = writeKey(op);
 		for (const query of this.#stores.keys()) {
 			if (query.table === op.table) query.acknowledge({ key, row });
 		}
@@ -766,6 +771,7 @@ export class Store<O extends Orm> {
 							materializer,
 						);
 					},
+					pendingKeys: () => this.#outbox.forTable(tb).map(writeKey),
 					subscribe: this.#outbox.subscribe,
 				},
 				membership: filter

@@ -148,6 +148,69 @@ describe("Store writes (integration)", () => {
 		stop();
 	});
 
+	for (const action of ["update", "delete"] as const) {
+		test(`delayed cleanup cannot undo a newer live ${action}`, async () => {
+			const { surreal } = getTestDb();
+			await surreal.query(
+				'CREATE task:one SET title="base", done=false, priority=1',
+			);
+			const storage = memoryStorage();
+			const entered = Promise.withResolvers<void>();
+			const release = Promise.withResolvers<void>();
+			const cas = storage.compareAndSwap!;
+			storage.compareAndSwap = async (seq, previous, next) => {
+				if (next === undefined) {
+					entered.resolve();
+					await release.promise;
+				}
+				return cas(seq, previous, next);
+			};
+			const store = createStore(orm(surreal, task), {
+				storage,
+				outboxScope,
+				debounceMs: 5,
+			});
+			const view = store.query("task");
+			const latest = () => {
+				const snap = view.getSnapshot();
+				return (
+					snap.status === "success" &&
+					(action === "delete"
+						? !snap.data.length
+						: snap.data[0]?.priority === 2)
+				);
+			};
+			const stop = view.subscribe(() => {});
+			try {
+				await waitFor(() => titles(view) === "base");
+				const edit = store.table("task").update("one", { title: "local" });
+				await entered.promise;
+				await surreal.query(
+					action === "delete"
+						? "DELETE task:one"
+						: 'UPDATE task:one SET title="next", priority=2',
+				);
+				await waitFor(latest);
+				release.resolve();
+				await edit.committed;
+				expect(store.pending.getSnapshot()).toEqual([]);
+				expect(latest()).toBe(true);
+				await waitFor(() => {
+					const snap = view.getSnapshot();
+					return (
+						snap.status === "success" &&
+						!snap.stale &&
+						titles(view) === (action === "delete" ? "" : "next")
+					);
+				});
+			} finally {
+				release.resolve();
+				stop();
+				await store.close();
+			}
+		});
+	}
+
 	test("a write the database refuses is taken back, and its error reaches the caller", async () => {
 		const { store } = connect();
 		const all = store.query("task");

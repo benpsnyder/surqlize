@@ -19,6 +19,7 @@ import {
 } from "../../../src";
 import type { Orm } from "../../../src/schema/orm";
 import type { ConnectionEvents } from "../../../src/store";
+import { encode } from "../../../src/store/codec";
 import { outboxScope, queued } from "../../helpers/outbox";
 
 const tick = (ms = 10) => new Promise((r) => setTimeout(r, ms));
@@ -244,7 +245,12 @@ describe("Store.dispose", () => {
 
 	test("stops retrying a write that cannot be sent", async () => {
 		const { db, state } = fakeDb();
-		const store = createStore<Orm>(db, { retry: { minMs: 5, maxMs: 5 } });
+		const storage = memoryStorage();
+		const store = createStore<Orm>(db, {
+			storage,
+			outboxScope,
+			retry: { minMs: 5, maxMs: 5 },
+		});
 		void store
 			.table("doc")
 			.create({} as never)
@@ -256,8 +262,9 @@ describe("Store.dispose", () => {
 		const writes = state.writes;
 		await tick(40);
 		expect(state.writes).toBe(writes);
-		// The write is not lost: it is still pending.
-		expect(store.pending.getSnapshot()).toHaveLength(1);
+		// The queue survives, but the retired view cannot expose its payload.
+		expect(store.pending.getSnapshot()).toEqual([]);
+		expect(await storage.load()).toHaveLength(1);
 	});
 });
 
@@ -718,4 +725,129 @@ test("an installation lifetime ends a quiet subscription and clears the prior vi
 	expect(state.liveClosed).toBe(1);
 	off();
 	await store.close();
+});
+
+test("closing hides stored writes and ends pending subscriptions without discarding the queue", async () => {
+	const { db } = fakeDb();
+	const storage = memoryStorage();
+	await storage.put(1, queued({ table: "doc", id: "a", kind: "delete" }));
+	const lifetime = new AbortController();
+	const options = {
+		storage,
+		outboxScope,
+		gate: () => new Promise<void>(() => {}),
+	};
+	const store = createStore(db, { ...options, lifetime: lifetime.signal });
+	await store.ready;
+	expect(store.pending.getSnapshot()).toHaveLength(1);
+	const seen: number[] = [];
+	store.pending.subscribe(() => seen.push(store.pending.getSnapshot().length));
+	lifetime.abort();
+	await store.close();
+	expect(seen).toEqual([0]);
+	const empty = store.pending.getSnapshot();
+	expect(empty).toEqual([]);
+	expect(store.pending.getSnapshot()).toBe(empty);
+	const closed = createStore(db, { ...options, lifetime: lifetime.signal });
+	await closed.ready;
+	expect(closed.pending.getSnapshot()).toEqual([]);
+	const reopened = createStore(db, options);
+	await reopened.ready;
+	expect(reopened.pending.getSnapshot()).toMatchObject([{ id: "a" }]);
+	await reopened.close();
+	expect(await storage.load()).toHaveLength(1);
+});
+
+test("a late load has no subscribers and cannot adopt a retired owner's legacy queue", async () => {
+	const { db } = fakeDb();
+	const storage = memoryStorage();
+	const legacy = encode({ table: "doc", id: "a", kind: "delete" });
+	await storage.put(1, legacy);
+	const release = Promise.withResolvers<void>();
+	const store = createStore(db, {
+		storage: {
+			...storage,
+			load: async () => {
+				await release.promise;
+				return storage.load();
+			},
+		},
+		outboxScope: { ...outboxScope, legacy: "review" },
+	});
+	const seen: number[] = [];
+	const listen = () => seen.push(store.pending.getSnapshot().length);
+	store.pending.subscribe(listen);
+	await store.close();
+	seen.length = 0;
+	store.pending.subscribe(listen);
+	release.resolve();
+	await store.ready;
+	expect(seen).toEqual([]);
+	expect(store.pending.getSnapshot()).toEqual([]);
+	expect(store.pending.unresolved()).toEqual([]);
+	expect(await storage.load()).toEqual([{ seq: 1, payload: legacy }]);
+});
+
+test("closing during cleanup still settles the write without notifying the retired owner twice", async () => {
+	const { db } = fakeDb(() => undefined);
+	const storage = memoryStorage();
+	const entered = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	const cas = storage.compareAndSwap!;
+	storage.compareAndSwap = async (seq, expected, next) => {
+		if (next === undefined) {
+			entered.resolve();
+			await release.promise;
+		}
+		return cas(seq, expected, next);
+	};
+	const store = createStore<Orm>(db, { storage, outboxScope });
+	await store.ready;
+	const write = store.table("doc").delete("x");
+	await entered.promise;
+	const seen: number[] = [];
+	store.pending.subscribe(() => seen.push(store.pending.getSnapshot().length));
+	await store.close();
+	expect(seen).toEqual([0]);
+	release.resolve();
+	await write.committed;
+	expect(seen).toEqual([0]);
+	expect(await storage.load()).toEqual([]);
+});
+
+test("a late queue save cannot open the connection gate after close", async () => {
+	const { db, state } = fakeDb();
+	const storage = memoryStorage();
+	const saved = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	const entered = Promise.withResolvers<void>();
+	const append = storage.append!;
+	storage.append = async (payload) => {
+		entered.resolve();
+		await release.promise;
+		const seq = await append(payload);
+		saved.resolve();
+		return seq;
+	};
+	let opens = 0;
+	const store = createStore<Orm>(db, {
+		storage,
+		outboxScope,
+		gate: async () => {
+			opens++;
+		},
+	});
+	await store.ready;
+	void store
+		.table("doc")
+		.delete("x")
+		.committed.catch(() => {});
+	await entered.promise;
+	await store.close();
+	release.resolve();
+	await saved.promise;
+	await tick();
+	expect([opens, state.writes]).toEqual([0, 0]);
+	expect(await storage.load()).toHaveLength(1);
+	expect(store.pending.getSnapshot()).toEqual([]);
 });

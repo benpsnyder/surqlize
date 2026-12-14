@@ -20,6 +20,22 @@ disposable database. It also records the declaration limitation in the
 original published 0.1.0 package. Preserve a matched backup when changing
 the schema, migration history or queued writes.
 
+## From 1.0.0-alpha.7
+
+A disposed store now exposes an empty `pending.getSnapshot()` and
+`pending.unresolved()`. Active listeners receive the empty view once.
+An empty list after disposal gives no information about delivery. Keep
+the write receipt for an operation already in flight. To inspect or
+reconcile durable writes, open the same storage and scope under the
+original owner in a new store and await `store.ready`.
+
+Treat `stale: true` as a request to wait for a fresh result. A newer
+live edit or deletion can arrive while the outbox is clearing a write.
+The direct view keeps the last change it applied and schedules a read.
+An event during an active read invalidates that read. Until the next
+successful read, the last confirmed projection stays visible and any
+refresh error remains available.
+
 ## From 1.0.0-alpha.6
 
 Install one SDK alpha.10 instance. When using Kit, regenerate the contracts and the manifest with rc.9. The optional adapter marks imported tables as externally managed. Apply their definitions through Kit. To transfer ownership, review the complete document with `handoffSchema` and test both owners separately on fresh databases. Any reported loss stops conversion. See the [standalone application](examples/checked-store/README.md).

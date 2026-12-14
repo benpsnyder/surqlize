@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { Effect, Stream } from "effect";
 import {
 	Duration,
 	RecordId,
@@ -332,7 +333,7 @@ describe("Outbox", () => {
 		outbox.dispose();
 		await tick(80);
 		expect(sent).toHaveLength(1);
-		expect(outbox.getSnapshot()).toHaveLength(1);
+		expect(outbox.getSnapshot()).toEqual([]);
 		expect(await storage.load()).toHaveLength(1);
 	});
 
@@ -415,4 +416,26 @@ describe("Outbox", () => {
 		await tick();
 		expect(outbox.getSnapshot()).not.toBe(empty);
 	});
+});
+
+test("disposing ends the pending stream and both duplicate listener leases", async () => {
+	const { outbox } = make({ online: () => false });
+	await outbox.ready;
+	const initial = Promise.withResolvers<void>();
+	const done = Effect.runPromise(
+		outbox.changes.pipe(
+			Stream.runForEach(() => Effect.sync(() => initial.resolve())),
+		),
+	);
+	await initial.promise;
+	const seen: number[] = [];
+	const listener = () => seen.push(outbox.getSnapshot().length);
+	const off = outbox.subscribe(listener);
+	outbox.subscribe(listener);
+	void outbox.enqueue(create("x"));
+	off();
+	outbox.dispose();
+	await done;
+	expect(seen).toEqual([1, 1, 0]);
+	expect(outbox.getSnapshot()).toEqual([]);
 });

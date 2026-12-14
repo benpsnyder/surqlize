@@ -84,6 +84,8 @@ export type QueryStoreDeps<T> = {
 		 * cannot tell whether the new record would match.
 		 */
 		apply(rows: T[], insert: boolean): T[];
+		/** Keys whose pending writes may mask a concurrent live change. */
+		pendingKeys?(): Iterable<string>;
 		/** Call `listener` when the pending writes change. */
 		subscribe(listener: () => void): () => void;
 	};
@@ -159,6 +161,8 @@ export class QueryStore<T> {
 		Effect.runSync(SubscriptionRef.make<StoreSnapshot<T>>(LOADING));
 	readonly #listeners = new Set<() => void>();
 	readonly #rows = new Map<string, T>();
+	/** At most one marker per pending key, regardless of notification volume. */
+	#pending = new Map<string, "waiting" | "read" | "live">();
 	readonly #sources: QueryStoreSources<T>;
 
 	#running = false;
@@ -182,6 +186,7 @@ export class QueryStore<T> {
 	readonly #closed = Deferred.makeUnsafe<void>();
 	#dirty = false;
 	#stale = false;
+	#refreshError: unknown;
 	#reason: "disconnected" | "gap" | "refresh" = "refresh";
 	/** Distinguishes a load that was superseded by a restart. */
 	#epoch = 0;
@@ -288,14 +293,14 @@ export class QueryStore<T> {
 				data: Object.freeze(data),
 				stale: this.#stale,
 				...(this.#stale && { reason: this.#reason }),
+				...(this.#refreshError !== undefined && { error: this.#refreshError }),
 			}),
 		);
 	}
 
 	/**
-	 * The database accepted a write: record its result in the base, so that the
-	 * view does not change when the write leaves the pending ones. The caller
-	 * removes the write next, which publishes.
+	 * Keep the accepted record unless a live change overlapped the write.
+	 * Removing the pending write then publishes the new view.
 	 *
 	 * The result is a whole table row. A `refetch` query that is not a plain
 	 * filter may select or compute other columns, so a row it holds keeps its
@@ -304,13 +309,25 @@ export class QueryStore<T> {
 	acknowledge(change: { key: string; row?: unknown }): void {
 		// A write acknowledgement is itself an invalidation. Its notification
 		// can be missed, and its row cannot tell us an order, limit or projection.
-		if (this.#running && this.#deps.mode === "refetch") {
+		const observation = this.#pending.get(change.key);
+		this.#pending.delete(change.key);
+		if (
+			this.#running &&
+			(this.#deps.mode === "refetch" ||
+				!this.#deps.overlay?.pendingKeys ||
+				observation === "read" ||
+				observation === "live")
+		) {
 			if (!this.#offline) {
 				this.#stale = true;
 				this.#reason = "refresh";
 			}
 			this.#scheduleRefetch();
 		} else if (this.#read) this.#dirty = true;
+		// The write result may be older than the live row (or deletion)
+		// that arrived while storage was clearing the pending operation.
+		// Leave that observation in place until the coalesced read settles.
+		if (observation === "live") return;
 		if (change.row === undefined) {
 			this.#rows.delete(change.key);
 			this.#base = this.#base.filter((r) => this.#deps.keyOf(r) !== change.key);
@@ -393,9 +410,11 @@ export class QueryStore<T> {
 						}
 						this.#stopLive = stop;
 
+						this.#trackPending();
 						this.#stopOverlay = this.#deps.overlay?.subscribe(() => {
-							if (active() && this.getSnapshot().status === "success")
-								this.#publishView();
+							if (!active()) return;
+							this.#trackPending();
+							if (this.getSnapshot().status === "success") this.#publishView();
 						});
 						return this.#load();
 					}),
@@ -407,6 +426,17 @@ export class QueryStore<T> {
 					),
 				);
 		});
+	}
+
+	// Index only when the queue changes. Notifications need one key lookup,
+	// and a failed or discarded write leaves no marker behind.
+	#trackPending(): void {
+		if (this.#deps.mode !== "direct" || !this.#deps.overlay?.pendingKeys)
+			return;
+		const previous = this.#pending;
+		this.#pending = new Map();
+		for (const key of this.#deps.overlay.pendingKeys())
+			this.#pending.set(key, previous.get(key) ?? "waiting");
 	}
 
 	#load(): Effect.Effect<void> {
@@ -461,11 +491,14 @@ export class QueryStore<T> {
 	/** Publish only after a read whose snapshot boundary was quiet. */
 	#accept(rows: T[]): void {
 		this.#stale = false;
+		this.#refreshError = undefined;
 		if (this.#deps.mode === "refetch") {
 			this.#base = rows;
 			this.#publishView();
 			return;
 		}
+		for (const [key, state] of this.#pending)
+			if (state === "waiting") this.#pending.set(key, "read");
 		this.#rows.clear();
 		for (const row of rows) this.#rows.set(this.#deps.keyOf(row), row);
 		this.#publishView();
@@ -473,15 +506,22 @@ export class QueryStore<T> {
 
 	#failLoad(error: unknown): void {
 		// A refresh that fails keeps the data it has; only a first load is an error.
-		if (this.getSnapshot().status === "success")
-			this.#publishStale("refresh", error);
-		else this.#publish(Object.freeze({ status: "error", error }));
+		const snapshot = this.getSnapshot();
+		if (snapshot.status === "success") {
+			this.#refreshError = error;
+			this.#publishStale("refresh");
+		} else
+			this.#publish(
+				Object.freeze({
+					status: "error",
+					error,
+					...(snapshot.status === "error" &&
+						snapshot.data && { data: snapshot.data, stale: true as const }),
+				}),
+			);
 	}
 
-	#publishStale(
-		reason: "gap" | "refresh" | "disconnected",
-		error?: unknown,
-	): void {
+	#publishStale(reason: "gap" | "refresh" | "disconnected"): void {
 		this.#stale = true;
 		this.#reason = reason;
 		const snapshot = this.getSnapshot();
@@ -496,7 +536,7 @@ export class QueryStore<T> {
 				data: snapshot.data,
 				stale: true,
 				reason,
-				...(error !== undefined && { error }),
+				...(this.#refreshError !== undefined && { error: this.#refreshError }),
 			}),
 		);
 	}
@@ -541,19 +581,19 @@ export class QueryStore<T> {
 			return;
 		}
 		if (this.#offline || !this.#stopLive || this.#awaitGap) return;
-		if (this.#deps.mode === "refetch" || this.#reading) {
+		if (this.#deps.mode === "refetch") {
 			this.#scheduleRefetch();
-		} else {
-			this.#apply(message);
-			this.#publishView();
+			return;
 		}
-	}
-
-	#apply(message: LiveMessage<T>): void {
-		if (message.action === "KILLED") return;
 		const key = this.#deps.keyOfId(message.recordId);
+		if (this.#pending.has(key)) this.#pending.set(key, "live");
+		if (this.#reading || this.getSnapshot().status !== "success") {
+			this.#scheduleRefetch();
+			return;
+		}
 		if (message.action === "DELETE") this.#rows.delete(key);
 		else this.#rows.set(key, message.value);
+		this.#publishView();
 	}
 
 	#scheduleRefetch(): void {
@@ -593,6 +633,8 @@ export class QueryStore<T> {
 		this.#stopSources();
 		this.#base = [];
 		this.#rows.clear();
+		this.#pending.clear();
+		this.#refreshError = undefined;
 		this.#stale = false;
 		setNow(this.#state, LOADING);
 		this.#deps.onDispose?.();

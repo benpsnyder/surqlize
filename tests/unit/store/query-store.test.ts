@@ -783,3 +783,94 @@ test("repeated GAP keeps one stale snapshot while still invalidating an in-fligh
 		stop();
 	}
 });
+
+test("refresh errors survive overlay changes and a failed restart keeps the last projection", async () => {
+	let overlay = () => {};
+	const { store, state } = fake({
+		mode: "refetch",
+		overlay: {
+			apply: (rows) => rows,
+			subscribe: (listener) => {
+				overlay = listener;
+				return () => {};
+			},
+		},
+	});
+	state.rows = [
+		{ id: "a", n: 1 },
+		{ id: "b", n: 2 },
+	];
+	const off = store.subscribe(() => {});
+	await tick();
+	state.failNext = true;
+	await store.refetch();
+	const failed = store.getSnapshot();
+	if (failed.status !== "success") throw new Error("missing projection");
+	expect(failed.error).toBeInstanceOf(Error);
+	overlay();
+	expect(store.getSnapshot()).toMatchObject({
+		stale: true,
+		error: failed.error,
+		data: state.rows,
+	});
+	state.handler?.({ action: "KILLED" });
+	state.failNext = true;
+	await store.refetch();
+	expect(store.getSnapshot()).toMatchObject({
+		stale: true,
+		data: state.rows,
+		error: new Error("boom"),
+	});
+	await store.refetch();
+	expect(store.getSnapshot()).toEqual({
+		status: "success",
+		stale: false,
+		data: state.rows,
+	});
+	off();
+});
+
+test("only overlapping keys need a new read and live bursts reuse the pending index", async () => {
+	let indexReads = 0;
+	let settle = () => {};
+	const keys = new Set(["a", "b"]);
+	const { state, store, send } = fake({
+		overlay: {
+			pendingKeys: () => {
+				indexReads++;
+				return keys;
+			},
+			apply: (rows) => rows,
+			subscribe: (listener) => {
+				settle = listener;
+				return () => {};
+			},
+		},
+	});
+	state.rows = [{ id: "a", n: 0 }];
+	const off = store.subscribe(() => {});
+	await tick();
+	for (let i = 1; i <= 100; i++) send("UPDATE", { id: "a", n: i });
+	expect(indexReads).toBe(1);
+	keys.delete("a");
+	state.rows = [{ id: "a", n: 100 }];
+	store.acknowledge({ key: "a", row: { id: "a", n: 1 } });
+	settle();
+	expect(store.getSnapshot()).toMatchObject({ data: state.rows, stale: true });
+	await tick();
+	expect(state.fetches).toBe(2);
+	expect(store.getSnapshot()).toMatchObject({ data: state.rows, stale: false });
+	keys.add("c");
+	settle();
+	send("UPDATE", { id: "a", n: 101 });
+	keys.delete("c");
+	store.acknowledge({ key: "c", row: { id: "c", n: 3 } });
+	settle();
+	await tick();
+	expect(state.fetches).toBe(2);
+	expect(data(store)).toEqual([
+		{ id: "a", n: 101 },
+		{ id: "c", n: 3 },
+	]);
+	off();
+});
