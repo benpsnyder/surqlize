@@ -31,14 +31,32 @@ async function check(directory: string, files: string[], compiler: string) {
 	);
 }
 
+async function declarations(directory: string, compiler: string) {
+	// Use a second project to check the emitted consumer, including its generated imports.
+	await Bun.write(
+		join(directory, "tsconfig.json"),
+		JSON.stringify({
+			compilerOptions: {
+				...options,
+				noEmit: false,
+				declaration: true,
+				emitDeclarationOnly: true,
+				outDir: "decl",
+			},
+			files: ["inferred.mts"],
+		}),
+	);
+	await $`node ${join("node_modules", compiler, "bin", "tsc")}`.cwd(directory);
+	await check(directory, ["reimport.mts"], compiler);
+}
+
 async function consumer(typescript: string, kit: boolean) {
 	const directory = join(root, typescript, kit ? "full" : "minimal");
 	cpSync("tests/smoke", directory, { recursive: true });
 	const { version: effect } = await Bun.file(
 		"node_modules/effect/package.json",
 	).json();
-	// The SDK alpha.6 peer range includes the beta. Test the RC externally
-	// while keeping the installed TypeScript peer on a supported version.
+	// Check the RC separately from the installed TypeScript peer.
 	const preview = typescript === "7.1.1-rc";
 	const compiler = preview ? "preview" : "typescript";
 	const dependencies = {
@@ -60,6 +78,9 @@ async function consumer(typescript: string, kit: boolean) {
 		}
 		Object.assign(dependencies, {
 			"effect-surrealkit": devDependencies["effect-surrealkit"],
+			"@surrealdb/node": devDependencies["@surrealdb/node"],
+			"@surrealdb/node-native": devDependencies["@surrealdb/node-native"],
+			"@types/node": "24.19.2",
 		});
 	}
 	await Bun.write(
@@ -68,7 +89,33 @@ async function consumer(typescript: string, kit: boolean) {
 	);
 	await $`bun install --ignore-scripts`.cwd(directory);
 	if (kit) {
-		await check(directory, ["generated.mts", "entries.mts"], compiler);
+		await $`node generate-keys.mjs ${join(root, "corpus.json")}`.cwd(directory);
+		await $`node identity.mjs`.cwd(directory);
+		await check(
+			directory,
+			[
+				"generated.mts",
+				"entries.mts",
+				"generated-keys.mts",
+				"function-scope.mts",
+			],
+			compiler,
+		);
+		await declarations(directory, compiler);
+		await Bun.write(
+			join(directory, "tsconfig.json"),
+			JSON.stringify({
+				compilerOptions: { ...options, types: ["node"] },
+				files: ["live-keys.mts"],
+			}),
+		);
+		await $`node ${join("node_modules", compiler, "bin", "tsc")}`.cwd(
+			directory,
+		);
+		if (typescript === "7.0.2")
+			await $`bun live-keys.mts`
+				.cwd(directory)
+				.env({ ...process.env, SURREAL_URL: "" });
 	} else {
 		if (existsSync(join(directory, "node_modules/effect-surrealkit"))) {
 			throw new Error("The root entry must install without effect-surrealkit");
@@ -80,6 +127,7 @@ async function consumer(typescript: string, kit: boolean) {
 
 try {
 	await packConsumer(root);
+	await $`node tests/smoke/generate-keys.mjs --download ${join(root, "corpus.json")}`;
 	for (const version of [
 		"5.9.2",
 		"5.9.3",
