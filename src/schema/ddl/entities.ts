@@ -19,6 +19,8 @@ export type EntityKind =
 	| "access"
 	| "config";
 
+type DefineOptions = { overwrite?: boolean };
+
 /** A definition that belongs to the database rather than a table. */
 export interface DatabaseEntity {
 	kind: EntityKind;
@@ -46,7 +48,7 @@ export interface DatabaseEntity {
 	 */
 	opaque?: boolean;
 	/** Render the `DEFINE` statement. */
-	define(options?: { overwrite?: boolean }): string;
+	define(options?: DefineOptions): string;
 	/**
 	 * Render the statement that removes it.
 	 *
@@ -81,7 +83,7 @@ export function analyzer(
 		name,
 		key: name,
 		previousNames: options.previousNames,
-		define: ({ overwrite } = {}) => {
+		define: ({ overwrite }: DefineOptions = {}) => {
 			const parts = ["DEFINE ANALYZER"];
 			if (overwrite) parts.push("OVERWRITE");
 			// SurrealDB uppercases both lists when it stores them, arguments
@@ -124,7 +126,7 @@ export function param(name: string, options: ParamOptions): DatabaseEntity {
 		name: bare,
 		key: bare,
 		previousNames: options.previousNames,
-		define: ({ overwrite } = {}) => {
+		define: ({ overwrite }: DefineOptions = {}) => {
 			const parts = ["DEFINE PARAM"];
 			if (overwrite) parts.push("OVERWRITE");
 			parts.push(`$${bare}`, "VALUE", options.value);
@@ -166,7 +168,7 @@ export function storedFunction(
 		// INFO FOR DB keys functions by their bare name
 		key: full.replace(/^fn::/, ""),
 		previousNames: options.previousNames,
-		define: ({ overwrite } = {}) => {
+		define: ({ overwrite }: DefineOptions = {}) => {
 			const args = (options.args ?? [])
 				.map(([argName, type]) => `$${argName.replace(/^\$/, "")}: ${type}`)
 				.join(", ");
@@ -216,7 +218,7 @@ export function sequence(
 		kind: "sequence",
 		name,
 		key: name,
-		define: ({ overwrite } = {}) => {
+		define: ({ overwrite }: DefineOptions = {}) => {
 			const parts = ["DEFINE SEQUENCE"];
 			if (overwrite) parts.push("OVERWRITE");
 			parts.push(
@@ -377,7 +379,7 @@ export function access(name: string, options: AccessOptions): DatabaseEntity {
 		key: name,
 		previousNames: options.previousNames,
 		opaque,
-		define: ({ overwrite } = {}) => {
+		define: ({ overwrite }: DefineOptions = {}) => {
 			const parts = ["DEFINE ACCESS"];
 			if (overwrite) parts.push("OVERWRITE");
 			parts.push(name, "ON DATABASE TYPE", type);
@@ -535,7 +537,7 @@ export function config(
 		kind: "config",
 		name: kind,
 		key: CONFIG_KEYS[kind],
-		define: ({ overwrite } = {}) => {
+		define: ({ overwrite }: DefineOptions = {}) => {
 			const parts = ["DEFINE CONFIG"];
 			if (overwrite) parts.push("OVERWRITE");
 			parts.push(kind);
