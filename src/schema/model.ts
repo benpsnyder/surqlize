@@ -453,7 +453,7 @@ function modelContextFor<O extends UnboundOrm = UnboundOrm>(
 
 function modelId(record: object, tb: string): RecordId {
 	const id = (record as { id?: unknown }).id;
-	if (!(id instanceof RecordId) || String(id.table) !== tb) {
+	if (!(id instanceof RecordId) || id.table.name !== tb) {
 		throw new OrmError("Model record has no valid record ID for its table");
 	}
 	return id;

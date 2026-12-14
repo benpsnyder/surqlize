@@ -23,6 +23,23 @@ Before opening a persistent queue, stop every older tab or writer, back up the q
 3. Inspect `store.pending.unresolved()` and [resolve each operation](README.md#optimistic-and-offline-writes) against independent evidence. Preserve current rows, including edits made since the first request. A missing reply alone never authorizes another write. Keep other writers quiescent while proving that a write was never applied.
 4. Before reverting the code, settle every pending write, verify the final effects independently and retain a compatible backup. Older code cannot read the version-two envelopes. Do not hand an unsettled queue to a prior reader.
 
+### Record identity during reconciliation
+
+Use the unescaped table name when defining a table. An SDK `RecordId`
+carries that name in `id.table.name`. Its printed form can include quoting.
+Before adopting an older queue, check any nested record links to tables
+that need quoting against the original writes. Earlier writers could store
+the printed table spelling. If the stored key is ambiguous, retain the
+backup and reconcile it independently before dispatch.
+
+A pending edit to `task:1` blocks the same record whether the application
+used `1n` or `1`. The string `"1"` remains a different key. Use `bigint`
+for large integers to preserve every digit. Normalization for comparison
+cannot recover precision already lost by a JavaScript number. The same
+rule applies inside tuple and object keys. A date and an SDK datetime
+match only at the same instant, including nanoseconds. This comparison
+does not rewrite the submitted values.
+
 ## Migration history from alpha.6 and earlier
 
 **Back up the database and test a restore before upgrading the migration writer.** Older versions select an inverse by a millisecond timestamp. If two applications share a timestamp, or the clock moves backwards, an older client can reverse the wrong migration and remove a populated table. An earlier client can also show a preview and execute a different change after confirmation.

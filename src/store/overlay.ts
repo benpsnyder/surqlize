@@ -1,5 +1,6 @@
 import { RecordId } from "surrealdb";
 import { copyModelContext } from "../schema/model";
+import { recordKeyOf } from "./identity";
 import type { OutboxOp } from "./outbox";
 
 /**
@@ -36,7 +37,15 @@ export function applyOverlay<T>(
 	insert: boolean | ((row: T) => boolean),
 	stays: (row: T) => boolean = () => true,
 ): T[] {
-	return applyOverlayWithMaterializer(rows, ops, keyOf, insert, stays);
+	return applyOverlayWithMaterializer(
+		rows,
+		ops,
+		keyOf,
+		insert,
+		stays,
+		undefined,
+		String,
+	);
 }
 
 /**
@@ -51,11 +60,12 @@ export function applyOverlayWithMaterializer<T>(
 	insert: boolean | ((row: T) => boolean),
 	stays: (row: T) => boolean = () => true,
 	materializer?: OverlayMaterializer<T>,
+	keyOfId: (id: RecordId) => string = recordKeyOf,
 ): T[] {
 	if (ops.length === 0) return rows;
 	const map = new Map<string | symbol, T>();
 	for (const row of rows) map.set(keyOf(row) ?? Symbol(), row);
-	for (const op of ops) applyOp(map, op, insert, stays, materializer);
+	for (const op of ops) applyOp(map, op, insert, stays, keyOfId, materializer);
 	return [...map.values()];
 }
 
@@ -64,10 +74,11 @@ function applyOp<T>(
 	op: OutboxOp,
 	insert: boolean | ((row: T) => boolean),
 	stays: (row: T) => boolean,
+	keyOfId: (id: RecordId) => string,
 	materializer?: OverlayMaterializer<T>,
 ): void {
 	const id = new RecordId(op.table, op.id as never);
-	const key = String(id);
+	const key = keyOfId(id);
 	if (op.kind === "delete") {
 		map.delete(key);
 	} else if (op.kind === "create") {

@@ -41,6 +41,7 @@ import { ModelType } from "../schema/model-type";
 import type { Orm } from "../schema/orm";
 import type { WorkableContext } from "../utils";
 import { storeCreate, storeWrites } from "./create";
+import { recordKeyOf } from "./identity";
 import { matchesWhere } from "./match";
 import {
 	memoryStorage,
@@ -252,7 +253,7 @@ const hex = (buffer: ArrayBufferLike, offset = 0, length?: number): string =>
  */
 function recordKey(row: unknown): string | undefined {
 	const id = (row as { id?: unknown } | null | undefined)?.id;
-	return id === undefined || id === null ? undefined : String(id);
+	return id === undefined || id === null ? undefined : recordKeyOf(id);
 }
 
 /**
@@ -498,7 +499,7 @@ export class Store<O extends Orm> {
 
 	/** Record the result of an accepted write in every running query of its table. */
 	#acknowledge(op: OutboxOp, row: unknown): void {
-		const key = String(new RecordId(op.table, op.id as never));
+		const key = recordKeyOf(new RecordId(op.table, op.id as never));
 		for (const { query } of this.#stores.values()) {
 			if (query.table === op.table) query.acknowledge({ key, row });
 		}
@@ -672,7 +673,7 @@ export class Store<O extends Orm> {
 				insertable: filter ? !filter.ordered : false,
 				// A row with no key is the record of no write.
 				keyOf: (row) => recordKey(row) ?? "",
-				keyOfId: (id) => String(id),
+				keyOfId: recordKeyOf,
 				sort: options.sort as ((a: unknown, b: unknown) => number) | undefined,
 				onConnection:
 					this.#connection && ((listener) => this.#listen(listener)),

@@ -54,7 +54,7 @@ function valueToJson(value: unknown, path: string): unknown {
 	if (value instanceof RecordId) {
 		return {
 			[TAG]: "rid",
-			table: String(value.table),
+			table: value.table.name,
 			id: toJson(value.id, path),
 		};
 	}

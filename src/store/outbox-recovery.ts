@@ -1,5 +1,6 @@
 import { RecordId } from "surrealdb";
 import { decode, encode } from "./codec";
+import { sameId } from "./identity";
 import type { OutboxOp } from "./outbox";
 import type { OutboxStorage } from "./outbox-storage";
 
@@ -149,32 +150,13 @@ export function checkResolution(record: Envelope, result: OutboxResolution) {
 					row !== null &&
 					"id" in row &&
 					row.id instanceof RecordId &&
-					String(row.id.table) === table &&
+					row.id.table.name === table &&
 					sameId(row.id.id, id)
 		)
 			return;
 	}
 	throw new Error("The resolution must match the pending record");
 }
-
-// Object keys can arrive in a different order after database round trips.
-function canonical(value: unknown): unknown {
-	if (Array.isArray(value)) return value.map(canonical);
-	if (
-		value !== null &&
-		typeof value === "object" &&
-		Object.getPrototypeOf(value) === Object.prototype
-	)
-		return Object.fromEntries(
-			Object.keys(value)
-				.sort()
-				.map((key) => [key, canonical(Reflect.get(value, key))]),
-		);
-	return value;
-}
-
-export const sameId = (left: unknown, right: unknown): boolean =>
-	encode(canonical(left)) === encode(canonical(right));
 
 const active = new WeakMap<OutboxStorage, Set<string>>();
 

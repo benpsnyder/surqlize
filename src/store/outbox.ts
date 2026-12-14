@@ -7,6 +7,7 @@ import {
 } from "surrealdb";
 import { QueryDecodeError } from "../query/statement";
 import { decode, encode } from "./codec";
+import { sameId } from "./identity";
 import {
 	advance,
 	checkResolution,
@@ -20,7 +21,6 @@ import {
 	type Phase,
 	replace,
 	restore,
-	sameId,
 } from "./outbox-recovery";
 import type { OutboxStorage } from "./outbox-storage";
 import { setNow } from "./state";

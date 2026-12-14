@@ -219,7 +219,7 @@ export type ValueType<V> =
 
 function typeFromValue(value: unknown): AbstractType {
 	if (isWorkable(value)) return value[__type];
-	if (value instanceof RecordId) return t.record(String(value.table));
+	if (value instanceof RecordId) return t.record(value.table.name);
 	if (value instanceof Date) return t.date();
 	if (value instanceof Duration) return t.duration();
 	if (value instanceof Uuid) return t.uuid();
