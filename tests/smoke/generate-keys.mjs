@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-const commit = "161f41c3139b00cee9a11d6b65a264cae11de6ea";
+const commit = "5264e3425b34982c0b15fd562cf0d85511985fe6";
 const url = `https://raw.githubusercontent.com/benpsnyder/surrealkit/${commit}/crates/surrealkit/tests/fixtures/typegen_corpus/compiled/corpus.v2.json`;
 async function download() {
 	const response = await fetch(url, { signal: AbortSignal.timeout(30000) });

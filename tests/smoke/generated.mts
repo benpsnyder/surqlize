@@ -15,7 +15,7 @@ import type { Equal, Expect } from "./type-check.mjs";
 const viewer = fromTable(ViewerTable);
 declare const connection: QueryConnection;
 // @ts-expect-error generated tables retain their Kit owner in the built declarations
-plan(connection, [viewer]);
+await plan(connection, [viewer]);
 const local = table("local_viewer", { name: t.string() });
 const migration = plan(connection, [local]);
 export type Planned = Expect<Equal<typeof migration, Promise<MigrationPlan>>>;
