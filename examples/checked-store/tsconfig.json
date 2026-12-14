@@ -1,0 +1,26 @@
+{
+	"compilerOptions": {
+		"target": "ES2022",
+		"module": "Preserve",
+		"moduleResolution": "Bundler",
+		"strict": true,
+		"exactOptionalPropertyTypes": true,
+		"noUncheckedIndexedAccess": true,
+		"verbatimModuleSyntax": true,
+		"allowImportingTsExtensions": true,
+		"noEmit": true,
+		"skipLibCheck": false,
+		"types": ["node"]
+	},
+	"contentMappers": [
+		{
+			"package": "effect-surrealkit",
+			"extensions": [".surql"],
+			"options": {
+				"input": "queries",
+				"schemas": { "queries/people": "build/schema.v2.json" }
+			}
+		}
+	],
+	"include": ["*.ts", "build/**/*.ts", "queries"]
+}

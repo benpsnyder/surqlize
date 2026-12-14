@@ -1,0 +1,21 @@
+{
+	"name": "checked-person-example",
+	"private": true,
+	"type": "module",
+	"dependencies": {
+		"surqlize": "github:benpsnyder/surqlize#surqlize-1.0.0-alpha.7",
+		"effect-surrealkit": "github:benpsnyder/surrealkit#effect-surrealkit-1.0.0-rc.9",
+		"surrealdb": "github:benpsnyder/surrealdb.js#surrealdb-3.0.0-alpha.10",
+		"effect": "4.2.1",
+		"@surrealdb/node": "github:benpsnyder/surrealdb.js#surrealdb-node-4.1.0",
+		"@surrealdb/node-native": "4.0.2"
+	},
+	"devDependencies": {
+		"typescript": "7.1.0-beta",
+		"@types/node": "24"
+	},
+	"scripts": {
+		"check": "node verify.mjs --offline",
+		"test": "node verify.mjs"
+	}
+}
