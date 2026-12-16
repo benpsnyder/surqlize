@@ -74,6 +74,9 @@ type Entry = {
 	view: OutboxOp;
 	waiters: Waiter[];
 	saving?: Promise<void>;
+	// Only a locally admitted edit can follow another pending write. A
+	// committed follower still owns its onWrite callback, but no second save.
+	behind?: Entry | "committed";
 	busy: boolean;
 };
 
@@ -97,6 +100,22 @@ function mayRetry(error: unknown): boolean {
 		isTransactionConflict(cause) ||
 		(isSurrealError(cause) && deliveryOf(cause) === "never-sent")
 	);
+}
+
+// A notification is outside the storage transaction. Keep an observer
+// exception out of the chain that decides which edits became durable.
+function notify(listener: () => void) {
+	try {
+		listener();
+	} catch (error) {
+		try {
+			if (typeof globalThis.reportError === "function")
+				globalThis.reportError(error);
+			else console.error("Surqlize outbox observer failed");
+		} catch {
+			// An unavailable host error reporter cannot undo a committed write.
+		}
+	}
 }
 
 const sameRecord = (op: OutboxOp, other: OutboxOp) =>
@@ -267,6 +286,7 @@ export class Outbox {
 		if (target)
 			entry.view = { ...entry.view, data: { ...entry.view.data, ...op.data } };
 		else this.#entries.push(entry);
+		if (tail) entry.behind = tail;
 		entry.waiters.push(waiter);
 		const save = this.#save(entry, op, !!target, tail).then(
 			(folded) => {
@@ -274,7 +294,10 @@ export class Outbox {
 				if (entry.saving === save) delete entry.saving;
 				if (folded) this.#changed();
 				else this.#generation++;
-				if (!this.#disposed && this.#current()) this.deps.onWrite?.();
+				if (!this.#disposed && this.deps.onWrite)
+					notify(() => {
+						if (this.#current()) this.deps.onWrite?.();
+					});
 				void this.flush();
 			},
 			(error) => {
@@ -308,40 +331,12 @@ export class Outbox {
 		// waiter, so subsequent writes can still be appended independently.
 		const pending = this.#folding ?? tail?.saving;
 		if (pending !== undefined) await pending;
-		if (
-			tail &&
-			storage.appendOrReplace &&
-			!tail.busy &&
-			this.#entries.includes(tail) &&
-			tail.row.phase === "ready"
-		) {
-			const previous = tail.row.operation;
-			const next = advance(tail.row, "ready", {
-				...previous,
-				data: { ...previous.data, ...op.data },
-			});
-			const folded = write(next, tail.seq);
-			const append = storage.appendOrReplace.bind(storage);
-			const result = await claim(storage, tail.row.operationId, () =>
-				this.#disposed || !this.#current()
-					? Promise.resolve(undefined)
-					: append(entry.payload, {
-							seq: tail.seq,
-							expected: tail.payload,
-							replacement: folded.payload,
-						}),
-			);
-			if (result) {
-				entry.seq = result.seq;
-				if (result.replaced) {
-					entry.row = next;
-					entry.payload = folded.payload;
-					entry.view = folded.view;
-					entry.waiters = tail.waiters.concat(entry.waiters);
-					this.#entries = this.#entries.filter((e) => e !== tail);
-				}
-				return result.replaced;
-			}
+		const behind = entry.behind;
+		delete entry.behind;
+		if (behind === "committed") return;
+		if (tail) {
+			const folded = await this.#tryFold(entry, tail);
+			if (folded !== undefined) return folded;
 		}
 		if (!merge) {
 			if (storage.append) entry.seq = await storage.append(entry.payload);
@@ -354,6 +349,92 @@ export class Outbox {
 		const previous = entry.row.operation;
 		const next = { ...previous, data: { ...previous.data, ...op.data } };
 		await this.#transition(entry, "ready", next);
+	}
+
+	async #tryFold(entry: Entry, tail: Entry) {
+		const storage = this.deps.storage;
+		if (
+			!storage.appendOrReplace ||
+			tail.busy ||
+			!this.#entries.includes(tail) ||
+			tail.row.phase !== "ready"
+		)
+			return;
+		const { edits, folded } = this.#replacement(entry, tail);
+		const append = storage.appendOrReplace.bind(storage);
+		const result = await claim(storage, tail.row.operationId, () =>
+			this.#disposed || !this.#current()
+				? Promise.resolve(undefined)
+				: append(entry.payload, {
+						seq: tail.seq,
+						expected: tail.payload,
+						replacement: folded.payload,
+					}),
+		);
+		if (result) {
+			// On a tail mismatch storage appended just the first, unmerged
+			// edit. Leave the others queued to compare against that new tail.
+			if (result.replaced) this.#committedEdits(tail, edits, folded);
+			else entry.seq = result.seq;
+			return result.replaced;
+		}
+	}
+
+	// The first edit takes its usual place. Only admit followers already
+	// waiting behind it in this queue. Check every intermediate payload:
+	// a larger edit must not spend the preceding caller's quota, and a
+	// smaller one must not hide an oversized intermediate write.
+	#replacement(first: Entry, tail: Entry) {
+		const previous = tail.row.operation;
+		const edits = [first];
+		const operation = {
+			...previous,
+			data: { ...previous.data, ...first.row.operation.data },
+		};
+		const row = advance(tail.row, "ready", operation);
+		let payload = encode(row);
+		if (this.deps.storage.groupPendingEdits) {
+			const encoder = new TextEncoder();
+			const size = encoder.encode(payload).length;
+			const fields = Object.keys(operation.data).length;
+			let index = this.#entries.indexOf(first);
+			while (edits.length < 32) {
+				const next = this.#entries[++index];
+				if (!next || next.behind !== edits.at(-1)) break;
+				const data = { ...operation.data, ...next.row.operation.data };
+				if (Object.keys(data).length !== fields) break;
+				const candidate = encode({ ...row, operation: { ...operation, data } });
+				if (
+					candidate.length !== payload.length ||
+					encoder.encode(candidate).length !== size
+				)
+					break;
+				operation.data = data;
+				payload = candidate;
+				edits.push(next);
+			}
+		}
+		return { edits, folded: write(row, tail.seq, payload) };
+	}
+
+	#committedEdits(tail: Entry, edits: Entry[], folded: Entry) {
+		// Keep the last entry: the next save may already refer to it.
+		// Transfer waiters only after the transaction commits. If it aborts,
+		// the initiating edit fails and its followers retain their own saves.
+		const last = edits[edits.length - 1]!;
+		const retired = new Set([tail, ...edits]);
+		retired.delete(last);
+		last.seq = folded.seq;
+		last.row = folded.row;
+		last.payload = folded.payload;
+		last.view = folded.view;
+		const waiters = tail.waiters;
+		for (const edit of edits) {
+			for (const waiter of edit.waiters) waiters.push(waiter);
+			if (edit.behind) edit.behind = "committed";
+		}
+		last.waiters = waiters;
+		this.#entries = this.#entries.filter((e) => !retired.has(e));
 	}
 
 	#mergeTarget(op: OutboxOp) {
@@ -464,7 +545,7 @@ export class Outbox {
 		setNow(this.#state, Object.freeze(this.#entries.map((e) => e.view)));
 		for (const listener of [...this.#listeners]) {
 			if (this.#disposed) break;
-			listener();
+			notify(listener);
 		}
 	}
 
@@ -623,7 +704,7 @@ export class Outbox {
 		// dispatch must still settle its waiter and finish durable cleanup.
 		Deferred.doneUnsafe(this.#closed, Exit.void);
 		setNow(this.#state, empty);
-		for (const listener of this.#listeners) listener();
+		for (const listener of this.#listeners) notify(listener);
 		this.#listeners.clear();
 	}
 }

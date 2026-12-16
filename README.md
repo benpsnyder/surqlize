@@ -38,7 +38,7 @@ A type-safe TypeScript ORM for SurrealDB that provides full type inference, a fl
 
 ## surqlize 1.0 alpha
 
-This fork proposes surqlize 1.0 on the Effect-native `surrealdb` SDK. Alpha.11 uses SDK 3.0.0-alpha.14. See [Installation](#installation) for package refs and [the roadmap](v1/ROADMAP.md) for remaining work.
+This fork proposes surqlize 1.0 on the Effect-native `surrealdb` SDK. Alpha.13 uses SDK 3.0.0-alpha.15. See [Installation](#installation) for package refs and [the roadmap](v1/ROADMAP.md) for remaining work.
 
 What changed for you, coming from surqlize on `surrealdb` 2.x (each change, with a before and after, is in [`MIGRATING.md`](MIGRATING.md)):
 
@@ -66,14 +66,14 @@ The query builder and the schema work as they did. Three things differ, each in 
 
 ## Installation
 
-The examples target the alpha.12 package tag. Test a local build with `bun ci` and `bun scripts/check-consumers.ts`. The script packs the build and checks it from temporary projects with and without the optional peers.
+The examples target the alpha.13 package tag. Test a local build with `bun ci` and `bun scripts/check-consumers.ts`. The script packs the build and checks it from temporary projects with and without the optional peers.
 
 surqlize 1.0 and the `surrealdb` 3.0 SDK are not on npm. Each installs from git, from a package ref: a tag whose commit holds only the built package, with no scripts and no development dependencies. Neither needs a build step or a build allowance.
 
 | Package | From |
 | --- | --- |
-| `surqlize` | `github:benpsnyder/surqlize#surqlize-1.0.0-alpha.12` |
-| `surrealdb` | `github:benpsnyder/surrealdb.js#53022d0e0dfc26b0524af2be553409bee7f36402` |
+| `surqlize` | `github:benpsnyder/surqlize#surqlize-1.0.0-alpha.13` |
+| `surrealdb` | `github:benpsnyder/surrealdb.js#56990242a9d117e62ae44dc94cc6c6f2c8c85ab9` |
 | `effect` | npm, `^4.1.7` |
 | `@surrealdb/node`, the embedded engine, if you use it | `github:benpsnyder/surrealdb.js#23fed1e999378a4051fbaa0890d2bdad2530ed7a` |
 | `@surrealdb/node-native`, the engine's native addon | npm, `4.0.2` |
@@ -87,8 +87,8 @@ no install script.
 ### Bun
 
 ```bash
-bun add surqlize@github:benpsnyder/surqlize#surqlize-1.0.0-alpha.12 \
-  surrealdb@github:benpsnyder/surrealdb.js#53022d0e0dfc26b0524af2be553409bee7f36402 \
+bun add surqlize@github:benpsnyder/surqlize#surqlize-1.0.0-alpha.13 \
+  surrealdb@github:benpsnyder/surrealdb.js#56990242a9d117e62ae44dc94cc6c6f2c8c85ab9 \
   effect@^4.1.7
 
 # The embedded engine, if you use it
@@ -108,8 +108,8 @@ packages:
 
 catalogs:
   surreal:
-    surqlize: github:benpsnyder/surqlize#surqlize-1.0.0-alpha.12
-    surrealdb: github:benpsnyder/surrealdb.js#53022d0e0dfc26b0524af2be553409bee7f36402
+    surqlize: github:benpsnyder/surqlize#surqlize-1.0.0-alpha.13
+    surrealdb: github:benpsnyder/surrealdb.js#56990242a9d117e62ae44dc94cc6c6f2c8c85ab9
     effect: ^4.1.7
     "@surrealdb/node": github:benpsnyder/surrealdb.js#23fed1e999378a4051fbaa0890d2bdad2530ed7a
     "@surrealdb/node-native": 4.0.2
@@ -1389,7 +1389,7 @@ Malformed input fails with `DocumentError`. Unsupported features produce a singl
 
 See [the standalone checked application](examples/checked-store/README.md) for both APIs on one SDK connection. It starts from a single authored schema, maps a real query file, checks the live catalog and exercises the inferred projection, commit and rollback.
 
-Use the rc.13 emitter alongside SDK alpha.14. A generated table carries its key codec, so a tuple must have the declared length and element types. Named components may be supplied as an object in either order. A caller that reads with limited field permissions can choose `fromStore(store, { visibility: "visible", serverVersion: await client.version() })`. The default expects all selected fields. Nested restricted fields require a verified server from 3.1.6. See [the migration guide](MIGRATING.md#from-100-alpha5) for the legacy fallback, projection order and stored-write compatibility.
+Use the rc.13 emitter alongside SDK alpha.15. A generated table carries its key codec, so a tuple must have the declared length and element types. Named components may be supplied as an object in either order. A caller that reads with limited field permissions can choose `fromStore(store, { visibility: "visible", serverVersion: await client.version() })`. The default expects all selected fields. Nested restricted fields require a verified server from 3.1.6. See [the migration guide](MIGRATING.md#from-100-alpha5) for the legacy fallback, projection order and stored-write compatibility.
 
 [SurrealKit](https://github.com/surrealdb/surrealkit) keeps a project's schema in `.surql` files, and effect-surrealkit emits a module of table descriptors from the compiled schema. `surqlize/surrealkit` builds surqlize tables from that module, so no field is written twice, and runs effect-surrealkit's statements and surqlize's queries in one transaction. The adapter uses the optional peer `effect-surrealkit` at [`^1.0.0-rc.10`](package.json). Why the schema lives on SurrealKit's side: [v1/COMPOSITION.md](v1/COMPOSITION.md).
 
@@ -2009,6 +2009,30 @@ await committed; // the stored record, once the database has accepted the write
 - **Retry requires evidence.** A write that the SDK could not send can retry with backoff, as can a structured transaction conflict. An operation whose outcome is uncertain stays in the queue. Later writes to the same record wait behind it. Other records can proceed. Use `store.pending.subscribe` with `getSnapshot()` for the optimistic list.
 - **Merging.** The private memory queue combines unsent updates to a handwritten table by top-level field. Assigning a nested object replaces the earlier assignment. IndexedDB can combine consecutive unsent edits from this store only while the original entry is still the last row, its revision matches and the operation is available. It checks these conditions atomically. An edit restored from another store, a contended write and a generated input stay separate. An attempted write never absorbs an edit.
 - **A missing reply requires reconciliation.** A repeated upsert can trigger an event twice or overwrite a newer edit. The store records intent before dispatch, including an operation ID and revision. An interrupted dispatch, lost response, undecodable answer or interrupted cleanup leaves an entry for review. Inspect `store.pending.unresolved()`. Do not infer the result from a timeout.
+
+#### Saving a burst of offline edits
+
+IndexedDB stores the first write. When several more edits are already
+waiting for that write, up to 32 can share a single atomic replacement.
+The store never waits for a group to fill. Every intermediate value must
+keep the first proposed replacement’s top-level fields, UTF-8 byte length
+and UTF-16 length. A change starts a new comparison. Each group holds a
+Web Lock and checks the exact last row inside the write transaction.
+If another tab has appended a row, only the first waiting edit appends.
+The other edits check their own predecessor in turn.
+
+The optimistic list can show individual edits before the replacement
+commits. No successful storage notification fires before commit. The
+group shares the final server result, and the operation keeps its ID with
+a fresh revision. The [upgrade notes](MIGRATING.md#from-100-alpha12)
+describe abort handling and the opt-in for custom storage.
+
+Run `CHROME_BIN=/path/to/chromium bun tests/browser/outbox-storage.ts`
+to check the transaction counts. With 128 synchronous edits to a single
+record, the first append was followed by four replacements for fixed-width
+values, or five when a number grew from 0 to 127. Adding fields can start
+more groups. Measure the time to persist pending edits separately from
+the time to reopen the store and drain the queue.
 
 #### Filtered queries and local writes
 

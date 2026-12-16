@@ -4,6 +4,13 @@ type Tail = { seq: number; expected: string; replacement: string };
 
 /** Where pending writes are kept, so that they survive a reload. */
 export interface OutboxStorage {
+	/**
+	 * Allow consecutive waiting edits to share an atomic tail replacement.
+	 * Opt in only when the replacement is committed as a unit, a rejected
+	 * transaction leaves the prior row intact, and no individual edit needs
+	 * a separate validation or commit hook. Other stores save one edit at a time.
+	 */
+	readonly groupPendingEdits?: boolean;
 	/** Every stored write, in any order. */
 	load(): Promise<ReadonlyArray<{ seq: number; payload: string }>>;
 	/** Allocate a position after all existing rows and write it atomically. */
@@ -140,6 +147,7 @@ export function indexedDbStorage(name = "surqlize-outbox"): OutboxStorage {
 	};
 
 	return {
+		groupPendingEdits: true,
 		load: async () => {
 			const rows: { seq: number; payload: string }[] = [];
 			await run("readonly", (store) => {
