@@ -1109,3 +1109,160 @@ test("a nearly drained view rotates and indexes only its surviving keys", async 
 	expect(keys).toBe(initial.length);
 	off();
 });
+
+for (const firstDelete of ["near the head", "near the tail", "in the middle"]) {
+	test(`first interior deletion ${firstDelete} preserves order across repeated replacements`, async () => {
+		const { store, state, send } = fake();
+		state.rows = Array.from({ length: 64 }, (_, n) => ({ id: String(n), n }));
+		const ready = Promise.withResolvers<void>();
+		const off = store.subscribe(ready.resolve);
+		await ready.promise;
+		const first = data(store);
+		const expected = new Map(state.rows.map((row) => [row.id, row]));
+		const remove = (id: string) => {
+			send("DELETE", { id, n: 0 });
+			expected.delete(id);
+		};
+		// Shift the origin before the first interior deletion.
+		remove("0");
+		remove("63");
+		if (firstDelete === "in the middle") remove("31");
+		for (let turn = 0; turn < 4; turn++) {
+			const before = [...expected.values()];
+			const held = data(store);
+			const ends = [before[1], before.at(-2)];
+			if (firstDelete === "near the tail") ends.reverse();
+			for (const row of ends) {
+				if (!row) throw new Error("Missing adjacent row");
+				remove(row.id);
+				remove(row.id);
+				expect(data(store)).toEqual([...expected.values()]);
+			}
+			for (const row of [before[0], before.at(-1), ...ends.toReversed()]) {
+				if (!row) throw new Error("Missing replacement row");
+				const next = { id: row.id, n: row.n + 100 };
+				send("UPDATE", next);
+				expected.set(next.id, next);
+			}
+			expect(data(store)).toEqual([...expected.values()]);
+			expect(held).toEqual(before);
+		}
+		expect(first).toEqual(state.rows);
+		expect(state.fetches).toBe(1);
+		off();
+	});
+}
+
+test("the stream retains each published order through a drain, refill and disconnect", async () => {
+	const disposed = Promise.withResolvers<void>();
+	const { store, state, send } = fake({ onDispose: disposed.resolve });
+	const a = { id: "a", n: 1 };
+	const b = { id: "b", n: 2 };
+	const c = { id: "c", n: 3 };
+	const next = { id: "b", n: 4 };
+	state.rows = [a, b, c];
+	const seen = await Effect.runPromise(
+		store.changes.pipe(
+			Stream.filter((view) => view.status === "success"),
+			Stream.tap((view) =>
+				Effect.sync(() => {
+					if (view.data[0]?.id !== "a" || view.data.length !== 3) return;
+					send("DELETE", b);
+					send("DELETE", a);
+					send("DELETE", c);
+					send("CREATE", next);
+					state.connection?.("disconnected");
+					send("CREATE", a);
+					state.rows = [c, next];
+					state.connection?.("connected");
+				}),
+			),
+			Stream.take(7),
+			Stream.runCollect,
+		),
+	);
+	await disposed.promise;
+	for (const view of seen) {
+		expect(Object.isFrozen(view)).toBe(true);
+		expect(Object.isFrozen(view.data)).toBe(true);
+	}
+	expect(Array.from(seen, (view) => view.data)).toEqual([
+		[a, b, c],
+		[a, c],
+		[c],
+		[],
+		[next],
+		[next],
+		[c, next],
+	]);
+	expect(Array.from(seen).filter((view) => view.stale)).toEqual([
+		{ status: "success", data: [next], stale: true, reason: "disconnected" },
+	]);
+	expect(state.fetches).toBe(2);
+	expect(state.stops).toBe(1);
+	expect(store.getSnapshot().status).toBe("loading");
+});
+
+test("deletions across word boundaries survive repeated window rollover", async () => {
+	const { store, state, send } = fake();
+	state.rows = Array.from({ length: 132 }, (_, n) => ({ id: String(n), n }));
+	const ready = Promise.withResolvers<void>();
+	const off = store.subscribe(ready.resolve);
+	await ready.promise;
+	const expected = new Map(state.rows.map((row) => [row.id, row]));
+	const first = data(store);
+	const change = (action: "DELETE" | "UPDATE", n: number) => {
+		const row = { id: String(n), n: -n };
+		send(action, row);
+		if (action === "DELETE") expected.delete(row.id);
+		else expected.set(row.id, row);
+	};
+	// With the first row gone, these pairs straddle slots 31/32, 63/64 and 95/96.
+	for (const n of [0, 32, 33, 64, 65, 96, 97, 1, 131]) change("DELETE", n);
+	for (const n of [31, 34, 63, 66, 95, 98, 130, 131]) change("UPDATE", n);
+	expect(data(store)).toEqual([...expected.values()]);
+	for (let n = 0; n < 512; n++) {
+		const rows = [...expected.values()];
+		const index = (n * 37) % rows.length;
+		const id = Number(rows[index]!.id);
+		change("DELETE", id);
+		change("UPDATE", id);
+		change("UPDATE", Number(rows[(index + 1) % rows.length]!.id));
+		if (n % 31 === 0) expect(data(store)).toEqual([...expected.values()]);
+	}
+	expect(data(store)).toEqual([...expected.values()]);
+	expect(first).toEqual(state.rows);
+	expect(state.fetches).toBe(1);
+	off();
+});
+
+test("an unread view owns its overlay rows before any listener can inspect them", async () => {
+	let retained: Row[] = [];
+	const { store, state, send } = fake({
+		overlay: {
+			apply(rows) {
+				retained = rows;
+				return rows;
+			},
+			subscribe: () => () => {},
+		},
+	});
+	state.rows = [
+		{ id: "a", n: 1 },
+		{ id: "b", n: 2 },
+	];
+	const ready = Promise.withResolvers<void>();
+	const off = store.subscribe(ready.resolve);
+	await ready.promise;
+	retained.length = 0;
+	const first = store.getSnapshot();
+	expect(first).toBe(store.getSnapshot());
+	expect(data(store)).toEqual(state.rows);
+	expect(Object.isFrozen(data(store))).toBe(true);
+	send("DELETE", state.rows[0]!);
+	retained.push({ id: "third", n: 3 });
+	expect(data(store)).toEqual([state.rows[1]!]);
+	expect(Object.isFrozen(data(store))).toBe(true);
+	expect(first).toMatchObject({ data: state.rows });
+	off();
+});

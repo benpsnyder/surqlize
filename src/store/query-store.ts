@@ -146,6 +146,21 @@ const sourcesOf = <T>(deps: QueryStoreDeps<T>): QueryStoreSources<T> => ({
 
 const LOADING: StoreSnapshot<never> = Object.freeze({ status: "loading" });
 
+// A change captures its own rows immediately. Only a reader needs the
+// frozen array. In a burst, a UI may read once after many notifications.
+type Publication<T> = { readonly snapshot: StoreSnapshot<T>; read: boolean };
+
+function observe<T>(publication: Publication<T>): StoreSnapshot<T> {
+	const { snapshot } = publication;
+	if (!publication.read && snapshot.status === "success") {
+		Object.freeze(snapshot.data);
+		publication.read = true;
+	}
+	return snapshot;
+}
+
+const INITIAL: Publication<never> = { snapshot: LOADING, read: true };
+
 /**
  * A live view of a query, shaped for `useSyncExternalStore`: `subscribe` and
  * `getSnapshot`. Created through {@link Store.query}, which shares one store
@@ -157,20 +172,15 @@ const LOADING: StoreSnapshot<never> = Object.freeze({ status: "loading" });
  */
 export class QueryStore<T> {
 	/** The snapshot: a new one is set whenever it changes. */
-	readonly #state: SubscriptionRef.SubscriptionRef<StoreSnapshot<T>> =
-		Effect.runSync(SubscriptionRef.make<StoreSnapshot<T>>(LOADING));
+	readonly #state: SubscriptionRef.SubscriptionRef<Publication<T>> =
+		Effect.runSync(SubscriptionRef.make<Publication<T>>(INITIAL));
 	readonly #listeners = new Set<() => void>();
-	// Until an interior deletion, a slot is its base index plus offset. Then
-	// slots stay stable across shifts and are recycled on deletion. For each
-	// base index i, positions[slots[i]] is offset + i. The key lookup thus
-	// survives a shift without rewriting the map or asking rows for keys.
+	// Map insertion order is the order of the dense row array. Each key
+	// keeps its original slot until we renumber the surviving keys.
 	readonly #byKey = new Map<string, number>();
-	#slots: number[] = [];
-	#positions: number[] = [];
-	readonly #free: number[] = [];
-	// Map values start at the old origin when the dense index is built.
-	#firstSlot = 0;
-	#offset = 0;
+	#next = 0;
+	#front = 0;
+	#gaps: DeletedSlots | undefined;
 	/** At most one marker per pending key, regardless of notification volume. */
 	#pending = new Map<string, "waiting" | "read" | "live">();
 	readonly #sources: QueryStoreSources<T>;
@@ -237,7 +247,15 @@ export class QueryStore<T> {
 
 	/** The current snapshot. The same object is returned until something changes. */
 	getSnapshot = (): StoreSnapshot<T> =>
-		this.#active() ? SubscriptionRef.getUnsafe(this.#state) : LOADING;
+		this.#active() ? observe(SubscriptionRef.getUnsafe(this.#state)) : LOADING;
+
+	// Checking readiness must not freeze a publication that no reader saw.
+	#hasData(): boolean {
+		return (
+			this.#active() &&
+			SubscriptionRef.getUnsafe(this.#state).snapshot.status === "success"
+		);
+	}
 
 	#active(): boolean {
 		if (!this.#retired && this.#deps.active?.() === false) this.#retire();
@@ -264,6 +282,7 @@ export class QueryStore<T> {
 				(unsubscribe) => Effect.sync(unsubscribe),
 			),
 			SubscriptionRef.changes(this.#state).pipe(
+				Stream.map(observe),
 				Stream.interruptWhen(Deferred.await(this.#closed)),
 			),
 		),
@@ -285,53 +304,32 @@ export class QueryStore<T> {
 		);
 	}
 
-	#publish(next: StoreSnapshot<T>): void {
+	#publish(next: StoreSnapshot<T>, read = false): void {
 		if (!this.#active()) return;
-		setNow(this.#state, next);
+		setNow(this.#state, { snapshot: next, read });
 		for (const listener of [...this.#listeners]) listener();
 	}
 
 	// Keep direct rows dense so publishing copies the array without walking
 	// the map. Replacing a duplicate keeps its first position, as Map.set does.
 	#setRow(key: string, row: T): void {
-		const existing = this.#byKey.get(key);
-		if (existing !== undefined) {
-			const position = this.#positions[existing - this.#firstSlot] ?? existing;
-			this.#base[position - this.#offset] = row;
+		const slot = this.#byKey.get(key);
+		if (slot !== undefined) {
+			this.#base[this.#index(slot)] = row;
 			return;
 		}
-		// Bound the origin even for a rolling window of deletes and appends.
-		if (this.#offset && this.#offset >= this.#base.length) this.#rebase();
-		if (!this.#positions.length) {
-			this.#byKey.set(key, this.#offset + this.#base.length);
-			this.#base.push(row);
-			return;
+		// Bound the slot range even for a window of deletes and appends.
+		// Renumber in insertion order without asking any row for its key.
+		if (this.#next >= 2 ** 32 || this.#gaps?.full(this.#next)) {
+			this.#clearIndex();
+			for (const id of this.#byKey.keys()) this.#byKey.set(id, this.#next++);
 		}
-		const slot = this.#free.pop() ?? this.#positions.length;
-		this.#byKey.set(key, slot + this.#firstSlot);
-		this.#positions[slot] = this.#offset + this.#base.length;
-		this.#slots.push(slot);
+		this.#byKey.set(key, this.#next++);
 		this.#base.push(row);
 	}
 
-	// Map insertion order is base order, including after replacement or
-	// reinsertion. Renumber only surviving keys, without rereading any row.
-	#rebase(): void {
-		let slot = 0;
-		for (const key of this.#byKey.keys()) this.#byKey.set(key, slot++);
-		this.#clearIndex();
-	}
-
-	// Removing either end keeps the remaining positions contiguous.
-	#indexForDeletion(index: number): void {
-		if (index === 0 || index === this.#base.length - 1) return;
-		// Keep map values stable and index just the survivors.
-		this.#firstSlot = this.#offset;
-		this.#offset = 0;
-		const positions = new Array<number>(this.#base.length).fill(0);
-		for (let i = 0; i < positions.length; i++) positions[i] = i;
-		this.#positions = positions;
-		this.#slots = this.#positions.slice();
+	#index(slot: number): number {
+		return slot - this.#front - (this.#gaps?.before(slot) ?? 0);
 	}
 
 	#deleteRow(key: string): void {
@@ -341,35 +339,23 @@ export class QueryStore<T> {
 		}
 		const slot = this.#byKey.get(key);
 		if (slot === undefined) return;
-		// A refill starts a new order, with no slots from the drained view.
 		if (this.#base.length === 1) {
 			this.#clearRows();
 			return;
 		}
-		const index =
-			(this.#positions[slot - this.#firstSlot] ?? slot) - this.#offset;
-		if (!this.#positions.length) this.#indexForDeletion(index);
 		this.#byKey.delete(key);
-		if (this.#positions.length) this.#free.push(this.#slots[index]!);
+		const index = this.#index(slot);
 		if (index === 0) {
-			if (this.#positions.length) this.#slots.shift();
+			this.#front++;
 			this.#base.shift();
-			this.#offset++;
-			return;
-		}
-		if (!this.#positions.length) {
+		} else if (slot === this.#next - 1) {
+			this.#next--;
 			this.#base.pop();
-			return;
+		} else {
+			this.#gaps ??= new DeletedSlots(this.#front, this.#base.length);
+			this.#gaps.remove(slot);
+			this.#base.splice(index, 1);
 		}
-		this.#slots.splice(index, 1);
-		this.#base.splice(index, 1);
-		// Advance the origin when fewer positions precede the deleted row.
-		// Only one side needs to change, and live slot numbers stay stable.
-		const prefix = index < this.#slots.length / 2;
-		if (prefix) this.#offset++;
-		const end = prefix ? index : this.#slots.length;
-		for (let i = prefix ? 0 : index; i < end; i++)
-			this.#positions[this.#slots[i]!] = i + this.#offset;
 	}
 
 	#clearRows(): void {
@@ -379,23 +365,23 @@ export class QueryStore<T> {
 	}
 
 	#clearIndex(): void {
-		this.#free.length = 0;
-		this.#positions.length = 0;
-		this.#slots.length = 0;
-		this.#firstSlot = 0;
-		this.#offset = 0;
+		this.#gaps = undefined;
+		this.#front = 0;
+		this.#next = 0;
 	}
 
 	/** Publish the result, with the pending writes applied on top of it. */
 	#publishView(): void {
 		const direct = this.#deps.mode === "direct";
 		let data = [...this.#base];
-		if (this.#deps.overlay) data = this.#deps.overlay.apply(data, direct);
+		// An overlay may retain its input or return a shared array. Capture
+		// the result before notifying listeners, even if nobody reads yet.
+		if (this.#deps.overlay) data = [...this.#deps.overlay.apply(data, direct)];
 		if (this.#deps.sort) data.sort(this.#deps.sort);
 		this.#publish(
 			Object.freeze({
 				status: "success",
-				data: Object.freeze(data),
+				data,
 				stale: this.#stale,
 				...(this.#stale && { reason: this.#reason }),
 				...(this.#refreshError !== undefined && { error: this.#refreshError }),
@@ -518,7 +504,7 @@ export class QueryStore<T> {
 						this.#stopOverlay = this.#deps.overlay?.subscribe(() => {
 							if (!active()) return;
 							this.#trackPending();
-							if (this.getSnapshot().status === "success") this.#publishView();
+							if (this.#hasData()) this.#publishView();
 						});
 						return this.#load();
 					}),
@@ -642,6 +628,7 @@ export class QueryStore<T> {
 				reason,
 				...(this.#refreshError !== undefined && { error: this.#refreshError }),
 			}),
+			true, // getSnapshot already froze the shared rows.
 		);
 	}
 
@@ -691,7 +678,7 @@ export class QueryStore<T> {
 		}
 		const key = this.#deps.keyOfId(message.recordId);
 		if (this.#pending.has(key)) this.#pending.set(key, "live");
-		if (this.#reading || this.getSnapshot().status !== "success") {
+		if (this.#reading || !this.#hasData()) {
 			this.#scheduleRefetch();
 			return;
 		}
@@ -739,7 +726,7 @@ export class QueryStore<T> {
 		this.#pending.clear();
 		this.#refreshError = undefined;
 		this.#stale = false;
-		setNow(this.#state, LOADING);
+		setNow(this.#state, INITIAL);
 		this.#deps.onDispose?.();
 	}
 
@@ -759,5 +746,50 @@ export class QueryStore<T> {
 		this.#dirty = false;
 		this.#offline = false;
 		this.#awaitGap = false;
+	}
+}
+
+// An interior deletion leaves a gap in the slot numbers. One word marks
+// the gaps in each group of 32 slots. A Fenwick tree over those words
+// counts gaps in earlier groups without updating every following row.
+class DeletedSlots {
+	readonly #first: number;
+	readonly #masks: Uint32Array;
+	readonly #counts: Uint32Array;
+
+	constructor(first: number, rows: number) {
+		this.#first = first;
+		// Reserve one more window of appends. Both arrays start at zero.
+		const words = Math.ceil((rows * 2) / 32);
+		this.#masks = new Uint32Array(words);
+		this.#counts = new Uint32Array(words + 1);
+	}
+
+	full(slot: number): boolean {
+		return slot - this.#first >= this.#masks.length * 32;
+	}
+
+	remove(slot: number): void {
+		const local = slot - this.#first;
+		const word = local >>> 5;
+		this.#masks[word] = this.#masks[word]! | (1 << (local & 31));
+		// The tree uses one-based indices. Update each enclosing interval.
+		for (let i = word + 1; i < this.#counts.length; i += i & -i) {
+			this.#counts[i] = this.#counts[i]! + 1;
+		}
+	}
+
+	before(slot: number): number {
+		const local = slot - this.#first;
+		const word = local >>> 5;
+		let count = 0;
+		for (let i = word; i > 0; i &= i - 1) count += this.#counts[i]!;
+		// Count the set bits strictly below this slot in the same word.
+		let bits = this.#masks[word]! & ((1 << (local & 31)) - 1);
+		while (bits) {
+			bits &= bits - 1;
+			count++;
+		}
+		return count;
 	}
 }

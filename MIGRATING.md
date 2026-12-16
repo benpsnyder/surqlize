@@ -20,6 +20,17 @@ disposable database. It also records the declaration limitation in the
 original published 0.1.0 package. Preserve a matched backup when changing
 the schema, migration history or queued writes.
 
+## From 1.0.0-alpha.11
+
+Keep SDK alpha.14 and Kit rc.13. Update the Surqlize package and lockfile
+together. The change affects the in-memory index of direct live views.
+No schema, generated descriptor or outbox conversion is needed. A query
+still publishes a new snapshot on each change. A large view can spend
+more time copying rows than finding the changed row.
+
+To return, restore the alpha.11 package and lockfile. Close active stores
+before restarting, and reconcile any pending writes before replay.
+
 ## From 1.0.0-alpha.10
 
 Install SDK alpha.14 once and regenerate Kit modules with rc.13.
@@ -67,7 +78,7 @@ installations. For mixed operations see [both transaction openers](v1/COMPOSITIO
 ## From 1.0.0-alpha.7
 
 The intermediate alpha.8 release used SDK alpha.11 and Kit rc.10. For
-alpha.11, use the [current installation](#installing). Keep the previous
+alpha.12, use the [current installation](#installing). Keep the previous
 lockfile and generated modules together. Before switching back
 to alpha.7, reconcile pending writes and restore its SDK alpha.10 and
 Kit rc.9 pins. Verify the restored catalog and queue before reopening
@@ -199,9 +210,9 @@ Upgrade the SDK and ORM together. Install SDK alpha.14 with this version of the 
 
 ## Installing
 
-The examples use the alpha.11 package. Use TypeScript 5.9 or later with strict checking. The SDK already requires that floor. Projects using 5.0 through 5.8 must upgrade their compiler. The alpha.5 fix for TS5114 lets TypeScript 7.1 check both entry points with `skipLibCheck: false`. Keep one installed copy each of the SDK and Effect. For generated tables use the matching `effect-surrealkit` rc.13 emitter and regenerate both the code and its manifest from the original schema document.
+The examples use the alpha.12 package. Use TypeScript 5.9 or later with strict checking. The SDK already requires that floor. Projects using 5.0 through 5.8 must upgrade their compiler. The alpha.5 fix for TS5114 lets TypeScript 7.1 check both entry points with `skipLibCheck: false`. Keep one installed copy each of the SDK and Effect. For generated tables use the matching `effect-surrealkit` rc.13 emitter and regenerate both the code and its manifest from the original schema document.
 
-The `surrealdb` 3.0 SDK is not on npm. Install it, and surqlize, from git package refs. Each holds the built package, so nothing is built on install. surqlize's tags have the form `surqlize-<version>`, such as `surqlize-1.0.0-alpha.11`. `effect` 4 is a peer of the SDK and of surqlize, so install it too.
+The `surrealdb` 3.0 SDK is not on npm. Install it, and surqlize, from git package refs. Each holds the built package, so nothing is built on install. surqlize's tags have the form `surqlize-<version>`, such as `surqlize-1.0.0-alpha.12`. `effect` 4 is a peer of the SDK and of surqlize, so install it too.
 
 Before:
 
@@ -217,7 +228,7 @@ Before:
 After:
 
 ```bash
-bun add surqlize@github:benpsnyder/surqlize#surqlize-1.0.0-alpha.11 \
+bun add surqlize@github:benpsnyder/surqlize#surqlize-1.0.0-alpha.12 \
   surrealdb@github:benpsnyder/surrealdb.js#53022d0e0dfc26b0524af2be553409bee7f36402 \
   effect@^4.1.7
 ```
@@ -226,7 +237,7 @@ bun add surqlize@github:benpsnyder/surqlize#surqlize-1.0.0-alpha.11 \
 {
   "dependencies": {
     "effect": "^4.1.7",
-    "surqlize": "github:benpsnyder/surqlize#surqlize-1.0.0-alpha.11",
+    "surqlize": "github:benpsnyder/surqlize#surqlize-1.0.0-alpha.12",
     "surrealdb": "github:benpsnyder/surrealdb.js#53022d0e0dfc26b0524af2be553409bee7f36402"
   }
 }

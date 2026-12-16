@@ -66,13 +66,13 @@ The query builder and the schema work as they did. Three things differ, each in 
 
 ## Installation
 
-The examples target the alpha.11 package tag. Test a local build with `bun ci` and `bun scripts/check-consumers.ts`. The script packs the build and checks it from temporary projects with and without the optional peers.
+The examples target the alpha.12 package tag. Test a local build with `bun ci` and `bun scripts/check-consumers.ts`. The script packs the build and checks it from temporary projects with and without the optional peers.
 
 surqlize 1.0 and the `surrealdb` 3.0 SDK are not on npm. Each installs from git, from a package ref: a tag whose commit holds only the built package, with no scripts and no development dependencies. Neither needs a build step or a build allowance.
 
 | Package | From |
 | --- | --- |
-| `surqlize` | `github:benpsnyder/surqlize#surqlize-1.0.0-alpha.11` |
+| `surqlize` | `github:benpsnyder/surqlize#surqlize-1.0.0-alpha.12` |
 | `surrealdb` | `github:benpsnyder/surrealdb.js#53022d0e0dfc26b0524af2be553409bee7f36402` |
 | `effect` | npm, `^4.1.7` |
 | `@surrealdb/node`, the embedded engine, if you use it | `github:benpsnyder/surrealdb.js#23fed1e999378a4051fbaa0890d2bdad2530ed7a` |
@@ -87,7 +87,7 @@ no install script.
 ### Bun
 
 ```bash
-bun add surqlize@github:benpsnyder/surqlize#surqlize-1.0.0-alpha.11 \
+bun add surqlize@github:benpsnyder/surqlize#surqlize-1.0.0-alpha.12 \
   surrealdb@github:benpsnyder/surrealdb.js#53022d0e0dfc26b0524af2be553409bee7f36402 \
   effect@^4.1.7
 
@@ -108,7 +108,7 @@ packages:
 
 catalogs:
   surreal:
-    surqlize: github:benpsnyder/surqlize#surqlize-1.0.0-alpha.11
+    surqlize: github:benpsnyder/surqlize#surqlize-1.0.0-alpha.12
     surrealdb: github:benpsnyder/surrealdb.js#53022d0e0dfc26b0524af2be553409bee7f36402
     effect: ^4.1.7
     "@surrealdb/node": github:benpsnyder/surrealdb.js#23fed1e999378a4051fbaa0890d2bdad2530ed7a
@@ -167,10 +167,12 @@ value class of `surrealdb`), set
 
 ### Measuring live updates
 
-For a busy direct view the store keeps row positions alongside its data.
-Repeated updates reuse those positions. Initial loading and retained
-memory can increase. The store still publishes independent snapshots.
-A filtered view that needs another read follows the refetch path.
+A direct view keeps each row’s slot in arrival order. The first deletion
+inside a view creates a compact index of gaps. A run of deletions can then
+record each gap without rewriting all the later positions. A rolling
+window periodically renumbers the surviving keys. Each change still copies
+the rows into an independent snapshot. Filtered views keep their existing
+refetch behavior.
 
 After `bun run build` use `node --expose-gc scripts/bench-live-store.mjs`
 with Node 26. To compare two builds, give the previous and current
@@ -178,6 +180,23 @@ with Node 26. To compare two builds, give the previous and current
 reports startup, retained heap and changes to a 10,000-row store. Compare
 updates, front deletes and scattered deletes separately. It excludes UI
 rendering, the network and pending writes.
+
+For the cost of a single deletion, run
+`node --expose-gc scripts/bench-live-store.mjs --deletes dist/index.js`.
+Append another distribution path for a paired comparison. The first
+result measures delivery and the first read after deleting index 5,000
+in microseconds.
+The second measures 1,000 shuffled deletions in milliseconds. Its
+subscriber counts notifications. Add `--observe` after `--deletes` and
+before the paths to read each published snapshot inside the timer.
+The heap counters exclude the backing storage of typed arrays.
+
+The store captures row order on every publication. The first reader of
+a snapshot freezes that independent array. Later readers see the same
+frozen result. A subscriber that reads every update still pays for each
+freeze, which can dominate the cost of a large view on some engines.
+The Effect stream keeps its individual snapshots even when a reader
+takes longer than the producer.
 
 ## Quick start
 

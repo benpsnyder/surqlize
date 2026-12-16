@@ -3,7 +3,7 @@
 	"private": true,
 	"type": "module",
 	"dependencies": {
-		"surqlize": "github:benpsnyder/surqlize#surqlize-1.0.0-alpha.11",
+		"surqlize": "github:benpsnyder/surqlize#surqlize-1.0.0-alpha.12",
 		"effect-surrealkit": "github:benpsnyder/surrealkit#b6945efca79349c0210aa11e482c17639e6dd932",
 		"surrealdb": "github:benpsnyder/surrealdb.js#53022d0e0dfc26b0524af2be553409bee7f36402",
 		"effect": "4.2.1",
