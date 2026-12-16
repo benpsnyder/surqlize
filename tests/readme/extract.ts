@@ -1,11 +1,11 @@
 /**
- * Extracts the TypeScript code blocks of README.md for the README harness.
+ * Extracts TypeScript, TSX, Vue and Svelte examples from README.md.
  *
- * A block is a fenced block whose language is `typescript` (or `ts`). Its
- * optional modifier, written after the language on the fence line, says how the
+ * A modifier after `typescript` (or `ts`) on the fence line says how the
  * harness treats it:
  *
  * - (none): the block must type-check against the library source.
+ * - `store`: the shared store module imported by the component examples.
  * - `illustrative`: opt-out. The block is a fragment (it uses `...`, names it
  *   never declares, shows alternatives that redeclare a name, or is multi-file)
  *   and is not compiled.
@@ -18,13 +18,19 @@
  * Unknown modifiers throw, so a typo cannot silently turn a check off.
  */
 
-export type BlockMode = "check" | "illustrative" | "known-bug" | "run";
+export type BlockMode =
+	| "check"
+	| "illustrative"
+	| "known-bug"
+	| "run"
+	| "store";
 
 export interface ReadmeBlock {
-	/** 1-based position among the TypeScript blocks of the README. */
+	/** 1-based position among the extracted blocks of the README. */
 	index: number;
 	/** 1-based line of the opening fence. */
 	line: number;
+	language: string;
 	mode: BlockMode;
 	code: string;
 }
@@ -37,6 +43,7 @@ interface OpenFence {
 }
 
 const MODIFIERS: Record<string, BlockMode> = {
+	store: "store",
 	illustrative: "illustrative",
 	"known-bug": "known-bug",
 	run: "run",
@@ -52,7 +59,10 @@ export function extractBlocks(markdown: string): ReadmeBlock[] {
 		if (!open) {
 			open = startFence(raw.trimEnd(), i + 1);
 		} else if (raw.trimEnd() === "```") {
-			if (isTypeScript(open.language)) {
+			if (
+				isTypeScript(open.language) ||
+				["tsx", "vue", "svelte"].includes(open.language)
+			) {
 				blocks.push(toBlock(open, blocks.length + 1));
 			}
 			open = undefined;
@@ -75,9 +85,15 @@ function startFence(text: string, line: number): OpenFence | undefined {
 }
 
 function toBlock(open: OpenFence, index: number): ReadmeBlock {
+	if (!isTypeScript(open.language) && open.info.trim()) {
+		throw new Error(
+			`README.md:${open.line}: component examples cannot have modifiers`,
+		);
+	}
 	return {
 		index,
 		line: open.line,
+		language: open.language,
 		mode: parseModifier(open.info, open.line),
 		code: open.body.join("\n"),
 	};
@@ -96,7 +112,7 @@ function parseModifier(info: string, line: number): BlockMode {
 	}
 	const [word] = words;
 	if (word === undefined) return "check";
-	const mode = MODIFIERS[word];
+	const mode = Object.hasOwn(MODIFIERS, word) ? MODIFIERS[word] : undefined;
 	if (mode === undefined) {
 		throw new Error(`README.md:${line}: unknown fence modifier "${word}"`);
 	}

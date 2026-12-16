@@ -7,6 +7,10 @@
 		"paths": {
 			"surqlize": ["./dist/index.d.ts"],
 			"surqlize/effect": ["./dist/effect/index.d.ts"],
+			"surqlize/react": ["./dist/react/index.d.ts"],
+			"surqlize/solid": ["./dist/solid/index.d.ts"],
+			"surqlize/svelte": ["./dist/svelte/index.d.ts"],
+			"surqlize/vue": ["./dist/vue/index.d.ts"],
 			"surqlize/surrealkit": ["./dist/surrealkit/index.d.ts"]
 		}
 	},

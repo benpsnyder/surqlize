@@ -74,6 +74,24 @@ const blocks = extractBlocks(readReadme());
 const results = checkBlocks(blocks);
 
 describe("README code blocks type-check", () => {
+	test("requires the shared store and all four component examples", () => {
+		expect(blocks.filter((item) => item.mode === "store")).toHaveLength(1);
+		const components = blocks.filter((item) =>
+			["tsx", "vue", "svelte"].includes(item.language),
+		);
+		expect(components.map((item) => item.language).sort()).toEqual([
+			"svelte",
+			"tsx",
+			"tsx",
+			"vue",
+		]);
+		for (const name of ["react", "solid", "svelte", "vue"]) {
+			expect(
+				components.filter((item) => item.code.includes(`"surqlize/${name}"`)),
+			).toHaveLength(1);
+		}
+	});
+
 	test("the README has checked blocks", () => {
 		expect(results.length).toBeGreaterThan(0);
 	});

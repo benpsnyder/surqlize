@@ -64,13 +64,19 @@ function follow<S extends object, V>(
  * is disposed.
  *
  * ```tsx
+ * import { For, Match, Switch } from "solid-js";
+ *
  * const open = createQuery(store.query("task", (q) => q.where({ done: false })));
+ * const rows = () => {
+ *   const snapshot = open();
+ *   return snapshot.status === "success" ? snapshot.data : [];
+ * };
  *
  * return (
  *   <Switch>
  *     <Match when={open().status === "loading"}>Loading…</Match>
  *     <Match when={open().status === "success"}>
- *       <For each={(open() as { data: Task[] }).data}>{(t) => <li>{t.title}</li>}</For>
+ *       <For each={rows()}>{(t) => <li>{t.title}</li>}</For>
  *     </Match>
  *   </Switch>
  * );

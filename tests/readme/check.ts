@@ -5,7 +5,8 @@
  * module imports the prelude (`./prelude.ts`, the README's running example),
  * hoists the block's own `import` lines, and wraps the rest of the block in
  * `{ ... }`, so a block that declares a name the prelude also has shadows it
- * rather than colliding. `surqlize` resolves to `src/` through `paths`.
+ * rather than colliding. UI components import a shared store module directly.
+ * `surqlize` resolves to `src/` or the built declarations through `paths`.
  *
  * Diagnostics come from the TypeScript API, per file. The CLI would stop
  * reporting semantic errors as soon as any file has a syntax error, so one bad
@@ -19,8 +20,9 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve, sep } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import ts from "typescript";
+import { componentScript } from "./components";
 import type { ReadmeBlock } from "./extract";
 import * as prelude from "./prelude";
 
@@ -43,6 +45,10 @@ export function wrapBlock(
 	block: ReadmeBlock,
 	preludePath = "../prelude.ts",
 ): string {
+	if (block.mode === "store" || block.language === "tsx") return block.code;
+	if (block.language === "vue" || block.language === "svelte") {
+		return componentScript(block);
+	}
 	const hoisted: string[] = [];
 	const body: string[] = [];
 	for (const line of block.code.split("\n")) {
@@ -86,8 +92,14 @@ export function withReadmeProject<A>(
 			sep,
 			"/",
 		);
+		writeFileSync(
+			join(dir, "client.ts"),
+			`export { surreal } from ${JSON.stringify(preludePath)};`,
+		);
 		for (const block of blocks) {
-			writeFileSync(join(dir, fileName(block)), wrapBlock(block, preludePath));
+			writeFileSync(join(dir, fileName(block)), wrapBlock(block, preludePath), {
+				flag: "wx",
+			});
 		}
 		const config = join(dir, "tsconfig.json");
 		const source = target === "source";
@@ -98,7 +110,11 @@ export function withReadmeProject<A>(
 					REPO_ROOT,
 					source ? "tsconfig.json" : "tsconfig.ts7.json",
 				),
-				compilerOptions: { noUnusedLocals: false, noUnusedParameters: false },
+				compilerOptions: {
+					jsx: "react-jsx",
+					noUnusedLocals: false,
+					noUnusedParameters: false,
+				},
 				// Keep the built project's type tests alongside the explicit blocks.
 				files: blocks.map(fileName),
 				...(source ? { include: [] } : {}),
@@ -119,7 +135,8 @@ export function checkBlocks(blocks: ReadmeBlock[]): BlockResult[] {
 }
 
 function fileName(block: ReadmeBlock): string {
-	return `block-${block.index}.ts`;
+	if (block.mode === "store") return "store.ts";
+	return `block-${block.index}.${block.language === "tsx" ? "tsx" : "ts"}`;
 }
 
 function diagnose(checked: ReadmeBlock[], configPath: string): BlockResult[] {
@@ -144,9 +161,12 @@ function diagnose(checked: ReadmeBlock[], configPath: string): BlockResult[] {
 		options: parsed.options,
 	});
 	const byFile = new Map<string, ts.Diagnostic[]>();
+	const modules = new Set(
+		checked.map((block) => resolve(dirname(configPath), fileName(block))),
+	);
 	for (const sf of program.getSourceFiles()) {
 		const name = sf.fileName.split("/").pop() ?? "";
-		if (!/^block-\d+\.ts$/.test(name)) continue;
+		if (!modules.has(resolve(sf.fileName))) continue;
 		byFile.set(name, [
 			...program.getSyntacticDiagnostics(sf),
 			...program.getSemanticDiagnostics(sf),
