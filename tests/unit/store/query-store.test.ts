@@ -874,3 +874,76 @@ test("only overlapping keys need a new read and live bursts reuse the pending in
 	]);
 	off();
 });
+
+test("direct bursts keep arrival order and old snapshots across deletes, retries and a quiet read", async () => {
+	let publications = 0;
+	const { store, state, send } = fake();
+	state.rows = Array.from({ length: 1024 }, (_, n) => ({ id: String(n), n }));
+	state.rows.push({ id: "1", n: -1 });
+	const expected = new Map(state.rows.map((row) => [row.id, row]));
+	const initial = [...expected.values()];
+	const off = store.subscribe(() => {
+		publications++;
+	});
+	await tick();
+	const first = data(store);
+	expect(first).toEqual(initial);
+	for (let i = 0; i < 256; i++) {
+		const id = String((i * 17) % 1024);
+		const row = { id, n: i + 1024 };
+		send("DELETE", row);
+		expected.delete(id);
+		send("DELETE", row);
+		const next = { id: String((i * 17 + 1) % 1024), n: -i };
+		send("UPDATE", next);
+		expected.set(next.id, next);
+		send("CREATE", row);
+		expected.set(id, row);
+	}
+	expect(publications).toBe(1025);
+	expect(data(store)).toEqual([...expected.values()]);
+	expect(first).toEqual(initial);
+
+	const gate = Promise.withResolvers<void>();
+	state.gate = gate.promise;
+	const read = store.refetch();
+	await tick();
+	expect(state.fetches).toBe(2);
+	send("UPDATE", { id: "1", n: 777 });
+	state.rows = [{ id: "2", n: 888 }];
+	gate.resolve();
+	await read;
+	expect(state.fetches).toBe(3);
+	expect(publications).toBe(1026);
+	expect(store.getSnapshot()).toEqual({
+		status: "success",
+		stale: false,
+		data: state.rows,
+	});
+	send("UPDATE", { id: "1", n: 999 });
+	expect(data(store)).toEqual([...state.rows, { id: "1", n: 999 }]);
+	off();
+});
+
+test("front deletions preserve surviving keys and recycle positions in arrival order", async () => {
+	const { store, state, send } = fake();
+	state.rows = Array.from({ length: 64 }, (_, n) => ({ id: String(n), n }));
+	const off = store.subscribe(() => {});
+	await tick();
+	const expected = new Map(state.rows.map((row) => [row.id, row]));
+	for (const row of state.rows.slice(0, 48)) {
+		send("DELETE", row);
+		expected.delete(row.id);
+	}
+	for (const row of state.rows.toReversed()) {
+		const changed = { ...row, n: row.n + 64 };
+		send("UPDATE", changed);
+		expected.set(changed.id, changed);
+	}
+	expect(data(store)).toEqual([...expected.values()]);
+	for (const row of expected.values()) send("DELETE", row);
+	expect(data(store)).toEqual([]);
+	for (const row of state.rows) send("CREATE", row);
+	expect(data(store)).toEqual(state.rows);
+	off();
+});

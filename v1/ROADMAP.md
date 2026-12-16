@@ -4,6 +4,34 @@ Each alpha is one commit on `v1-effect`, squash-merged from a pull request in th
 
 ✅ done · 🟡 in part · ⬜ to do
 
+## Reviewing alpha.9
+
+The [composition guide](COMPOSITION.md) and
+[checked-store walkthrough](../examples/checked-store/README.md)
+show how either library opens the transaction. The live store now
+maintains direct row positions during updates. Recheck publication
+order, interruption and cold memory as well as update throughput
+with [the direct store benchmark](../scripts/bench-live-store.mjs).
+In a synthetic comparison on Node 26.13.1, the previous alpha.8 build and
+the alpha.9 candidate both used SDK alpha.12 and Effect 4.2.1. A subscriber
+received the initial view and all 1,000 changes to 10,000 rows in each run.
+
+| Median | alpha.8 | alpha.9 candidate |
+| --- | ---: | ---: |
+| Initial load per store | 1.25 ms | 2.03 ms |
+| Initial retained heap per store | 535 KiB | 769 KiB |
+| 1,000 updates in permuted order | 25.09 ms | 6.91 ms |
+| 1,000 front deletes | 23.19 ms | 6.13 ms |
+| 1,000 deletes in permuted order | 21.52 ms | 11.58 ms |
+
+Six paired measurements followed two warm-ups per arm. Heap deltas used
+20 stores sharing the same input rows and forced collection. Burst allocation
+stayed roughly flat. The measurement excludes rendering, network traffic,
+sorting and pending edits. Short-lived views can spend more time loading
+than they save on updates.
+
+The entries below describe their original milestones.
+
 ## 1.0.0-alpha.1: usable and adoptable
 
 ### 1. Install and upgrade
@@ -90,17 +118,42 @@ Where an item builds on an open pull request upstream, its work is brought onto 
 - Leave development overrides out of the built Git package. npm previously refused to repack the artifact with EOVERRIDE. Export the reviewed source tree for packaging and include the migration and Kit declarations in the dist check.
 - Use an isolated second server in the named-environment CLI tests. Bound its startup, report early exit and clean up partial setup.
 
-## 1.0.0-alpha.6 candidate
+## 1.0.0-alpha.6
 
 - Target SDK alpha.8 with the matching Node wrapper and generated descriptors from effect-surrealkit rc.8. Keep native function calls on sessions. A transaction uses a bound query or typed statement.
 - Check generated ids, named parts, bounds, relation endpoints and insert rows before dispatch. Preserve key brands, visible rows and operation-specific codecs. Exercise compiler diagnostics and declaration emission from a fresh installation.
 - Run the nested select regression and verify the result through projected link aliases. Check the key and class identity of every decoded row.
 
+## 1.0.0-alpha.7
+
+- Open a transaction through either library. The
+  [scoped tests](../tests/integration/scoped.test.ts) change the order
+  of an increment and a replacement. Both writes disappear on rollback.
+- [Reconcile uncertain writes](../MIGRATING.md#pending-writes-from-alpha6-and-earlier)
+  before replay. An equivalent integer key in another representation
+  must wait for the original operation.
+- Use application order for migration history. A timestamp alone cannot
+  distinguish simultaneous applications or a clock that moved backwards.
+  Follow the [existing-row procedure](../MIGRATING.md#renaming-a-populated-string-field-on-4x)
+  before renaming a populated field.
+- SPLIT retains its source array through filtering, then applies output
+  aliases and hidden sort keys. The seven earlier 4.x exclusions now run
+  against both the server and the embedded engine.
+
+## 1.0.0-alpha.8
+
+- Preserve the last confirmed projection while recovering. A late
+  acknowledgement cannot replace a newer applied edit or deletion.
+- Observe a missed change even if a table stays quiet after reconnect.
+  The [store integration test](../tests/integration/store.test.ts)
+  checks one recovery read and another update after the repair.
+- Exercise both APIs on a populated row and read it again with a
+  separate legacy process in [the upgrade example](../examples/checked-store/README.md#start-with-an-existing-row).
+
 ## Later
 
 - Recheck the analyzer and index rollback under repeated migrations and compare the catalog after every reversal.
-
-- The seven earlier 4.x exclusions now execute on both the server and the embedded engine. See [the reviewed existing-row procedure](../MIGRATING.md#renaming-a-populated-string-field-on-4x) for the narrow supported rename. SPLIT retains its source array through filtering, then applies output aliases and hidden sort keys.
+- Measure initial retained memory alongside update throughput and separate direct, ordered and refetched views.
 
 ## Building alpha.1
 
