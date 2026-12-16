@@ -284,6 +284,9 @@ const batchStatement = (query: AnyQuery, ctx: DisplayContext) => {
 	return sql.startsWith("(") && sql.endsWith(")") ? sql.slice(1, -1) : sql;
 };
 
+// End any trailing line comment before the delimiter, including before COMMIT.
+const batchSeparator = "\n;\n";
+
 /** The statements of `queries` as one request, each one's input checked first. */
 export const planBatch = (queries: readonly AnyQuery[]): BatchPlan => {
 	for (const q of queries) q.assertInput();
@@ -293,7 +296,7 @@ export const planBatch = (queries: readonly AnyQuery[]): BatchPlan => {
 		query:
 			statements.length === 0
 				? undefined
-				: new BoundQuery(statements.join("; "), ctx.variables),
+				: new BoundQuery(statements.join(batchSeparator), ctx.variables),
 		parse: (index, value) => queries[index]?.parseResult(value),
 		size: statements.length,
 	};
@@ -304,7 +307,7 @@ export const batchText = (
 	queries: readonly AnyQuery[],
 	ctx: DisplayContext,
 ): string =>
-	`BEGIN TRANSACTION; ${queries.map((q) => batchStatement(q, ctx)).join("; ")}; COMMIT TRANSACTION;`;
+	`BEGIN TRANSACTION;\n${queries.map((q) => batchStatement(q, ctx)).join(batchSeparator)}${batchSeparator}COMMIT TRANSACTION;`;
 
 /**
  * Run `queries` as one request through `port`, wrapped in `BEGIN` and
@@ -316,17 +319,22 @@ export const executeBatch = <E, R>(
 	port: Pick<Port<E, R>, "batch">,
 	request: RequestOptions,
 ): Effect.Effect<readonly unknown[], E | SurrealDecodeError | OrmFailure, R> =>
-	Effect.flatMap(
-		build(() => planBatch(queries)),
-		(plan) =>
-			plan.query === undefined
-				? Effect.succeed([])
-				: Effect.flatMap(sent(port.batch(plan.query), request), (results) =>
-						Effect.forEach(results, (value, statement) =>
-							decode(statement, () => plan.parse(statement, value)),
-						),
-					),
-	);
+	Effect.gen(function* () {
+		const plan = yield* build(() => planBatch(queries));
+		if (plan.query === undefined) return [];
+		const results = yield* sent(port.batch(plan.query), request);
+		// The server may have committed. Check before decoding, outside the retry.
+		if (results.length !== plan.size) {
+			return yield* Effect.fail(
+				plainOrmError(
+					`Expected ${plan.size} batch answers, received ${results.length}. Check committed state before retrying.`,
+				),
+			);
+		}
+		return yield* Effect.forEach(results, (value, statement) =>
+			decode(statement, () => plan.parse(statement, value)),
+		);
+	});
 
 /**
  * Run the function `fn::${name}` through `port` and parse its answer by

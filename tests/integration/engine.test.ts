@@ -6,7 +6,7 @@ import { NodeEngine, type NodeStorage } from "@surrealdb/node";
 import { Layer } from "effect";
 import { Database, Namespace, RecordId, Surreal } from "surrealdb";
 import { SurrealClient } from "surrealdb/promise";
-import { edge, orm, t, table } from "../../src";
+import { edge, expr, orm, t, table } from "../../src";
 
 /**
  * `orm()` over a client built on the embedded engine of `@surrealdb/node`, as
@@ -29,6 +29,30 @@ function connect(storage: NodeStorage) {
 }
 
 describe("orm() on the embedded engine", () => {
+	test("batch keeps writes after line comments in trusted defaults", async () => {
+		const surreal = await connect("memory");
+		try {
+			const first = table("first", {
+				n: t.number().default(expr("1 -- note")),
+			});
+			const second = table("second", {
+				n: t.number().default(expr("2 // note")),
+			});
+			const db = orm(surreal, first, second);
+			const answers = await db.batch(
+				db.create("first").set({}),
+				db.create("second").set({}),
+				db.create("first").set({ n: 3 }),
+			);
+			expect(answers).toHaveLength(3);
+			const values = await db.select("first").return(($) => $.n);
+			expect(values.toSorted()).toEqual([1, 3]);
+			expect(await db.select("second").return(($) => $.n)).toEqual([2]);
+		} finally {
+			await surreal.close();
+		}
+	});
+
 	test("in memory: writes, reads, relates and traverses", async () => {
 		const surreal = await connect("memory");
 		try {

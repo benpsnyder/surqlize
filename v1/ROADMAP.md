@@ -4,6 +4,51 @@ Each alpha is one commit on `v1-effect`, squash-merged from a pull request in th
 
 ✅ done · 🟡 in part · ⬜ to do
 
+## Direct views in alpha.10
+
+A direct query starts with the row array and key map. Removing rows from
+either end preserves consecutive positions. The first interior deletion
+indexes only the remaining rows. A rolling window periodically renumbers
+live keys in their original order. No key extractor is called again.
+
+The [direct store benchmark](../scripts/bench-live-store.mjs) compared
+alpha.9 and the alpha.10 prototype before the SDK upgrade. Both used
+SDK alpha.12, Effect 4.2.1 and
+Node 26.13.1. Each arm contributed 18 warmed samples across three
+alternating runs. Each 10,000-row view published its initial result and
+all 1,000 changes to one subscriber.
+
+| Median | Eager positions | Deferred positions |
+| --- | ---: | ---: |
+| Retained heap per initial view | 769.50 KiB | 612.87 KiB |
+| Initial load per view | 1.383 ms | 1.364 ms |
+| 1,000 shuffled updates | 5.15 ms | 5.05 ms |
+| 1,000 shuffled updates and deletions | 4.96 ms | 5.24 ms |
+
+Initial retained heap fell by 20.35%. The largest increase among the six
+burst medians was 5.8% for mixed changes in shuffled order. This exercise
+excludes network and rendering. Measure first-event latency separately
+when a nearly empty view is refilled.
+
+### Cost of the first interior deletion
+
+On SDK alpha.13 and Effect 4.2.1 we measured a single deletion in a
+10,000-row direct view. The three builds ran in all six loading orders
+twice, with 216 measured deletions per build.
+
+| Build | Median time |
+| --- | ---: |
+| Alpha.9, arrays built at startup | 19.12 µs |
+| Deferred arrays, grown one position at a time | 55.26 µs |
+| Alpha.10, arrays allocated at the required length | 45.36 µs |
+
+Sizing the array once reduced the first deletion cost in all twelve
+processes. The 95th percentile fell from 100.66 to 80.87 µs compared
+with growing the array. Alpha.9 still handles that first deletion faster.
+An initial view retained about 613 KiB with either deferred implementation.
+For a view that frequently reloads and immediately deletes rows, measure
+that first edit as well as the initial load and longer bursts.
+
 ## Reviewing alpha.9
 
 The [composition guide](COMPOSITION.md) and

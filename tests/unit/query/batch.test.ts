@@ -3,6 +3,8 @@ import { BoundQuery, RecordId, SurrealQueryError } from "surrealdb";
 import {
 	__display,
 	displayContext,
+	expr,
+	OrmError,
 	orm,
 	type SurrealConnection,
 	t,
@@ -140,11 +142,22 @@ describe("BATCH queries", () => {
 		);
 		const result = b.toString();
 
-		// Match: "BEGIN TRANSACTION; <stmt1>; <stmt2>; COMMIT TRANSACTION;"
-		const parts = result.split("; ");
-		expect(parts.length).toBeGreaterThanOrEqual(4);
+		const parts = result.split(";\n");
+		expect(parts).toHaveLength(4);
 		expect(parts[0]).toBe("BEGIN TRANSACTION");
 		expect(parts[parts.length - 1]).toBe("COMMIT TRANSACTION;");
+	});
+
+	test("a trailing line comment cannot hide the next statement or COMMIT", () => {
+		const item = table("item", { n: t.number().default(expr("1 -- note")) });
+		const items = orm(mockSurrealTransaction([]).surreal, item);
+		const create = items.create("item").set({});
+		const batch = items.batch(create, create);
+		const plan = batch.prepare();
+
+		expect(plan.size).toBe(2);
+		expect(plan.query?.query).toContain("1 -- note\n;\nCREATE");
+		expect(batch.toString()).toContain("1 -- note\n;\nCOMMIT TRANSACTION;");
 	});
 
 	test("toString matches __display output", () => {
@@ -201,10 +214,22 @@ describe("BATCH queries", () => {
 			expect(sent.query).not.toContain("BEGIN");
 			expect(sent.query).not.toContain("COMMIT");
 			// Two statements, with the bindings of both under distinct names.
-			expect(sent.query.split("; ")).toHaveLength(2);
+			expect(sent.query.split("\n;\n")).toHaveLength(2);
 			expect(Object.values(sent.bindings)).toEqual(
 				expect.arrayContaining(["Alice", "Bob", 30, 25]),
 			);
+		});
+
+		test("rejects missing and extra answers without retrying a possible commit", async () => {
+			for (const results of [[], [[]], [[], [], []]]) {
+				const { surreal, calls } = mockSurrealTransaction(results);
+				const batchDb = orm(surreal, user, post);
+				const batch = batchDb
+					.batch(batchDb.select("user"), batchDb.select("post"))
+					.retry({ attempts: 2, retryable: () => true });
+				await expect(batch.execute()).rejects.toBeInstanceOf(OrmError);
+				expect(calls).toHaveLength(1);
+			}
 		});
 
 		test("maps results to queries positionally", async () => {
