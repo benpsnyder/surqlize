@@ -89,6 +89,8 @@ test("transactionWith retains the services, failures and scope of the producer",
 	db.transactionWith(kitTransaction, (tx) => {
 		// @ts-expect-error the second argument is required
 		tx.execute(foreign, "hello");
+		// @ts-expect-error run accepts an ORM query, never a native function name
+		tx.run("fn::increment");
 		// @ts-expect-error no terminal controls are lent
 		tx.commit();
 		// @ts-expect-error the parameter is a number

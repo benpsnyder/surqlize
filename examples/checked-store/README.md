@@ -2,7 +2,7 @@
 
 This is a runnable version of the [typed query example in SDK issue 756](https://github.com/surrealdb/surrealdb.js/issues/756). It uses the published package entries and a fresh loopback database.
 
-Use Node 24.22.3 with the SurrealKit rc.12 CLI and SurrealDB 4.0.2 on PATH. Copy this folder to an empty directory outside any workspace. The example expects the fork package refs in its manifest. Use either installer.
+Use Node 24.22.3 with the SurrealKit rc.13 CLI and SurrealDB 4.0.2 on PATH. Copy this folder to an empty directory outside any workspace. The example expects the fork package refs in its manifest. Use either installer.
 
 ```sh
 bun install --ignore-scripts
