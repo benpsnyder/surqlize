@@ -29,6 +29,10 @@
 		"paths": {
 			"surqlize": ["./src/index.ts"],
 			"surqlize/effect": ["./src/effect/index.ts"],
+			"surqlize/react": ["./src/react/index.ts"],
+			"surqlize/solid": ["./src/solid/index.ts"],
+			"surqlize/svelte": ["./src/svelte/index.ts"],
+			"surqlize/vue": ["./src/vue/index.ts"],
 			"surqlize/surrealkit": ["./src/surrealkit/index.ts"]
 		}
 	},

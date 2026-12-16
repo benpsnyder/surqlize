@@ -66,13 +66,13 @@ The query builder and the schema work as they did. Three things differ, each in 
 
 ## Installation
 
-The examples target the alpha.13 package tag. Test a local build with `bun ci` and `bun scripts/check-consumers.ts`. The script packs the build and checks it from temporary projects with and without the optional peers.
+The examples target the alpha.14 package tag. Test a local build with `bun ci` and `bun scripts/check-consumers.ts`. The script packs the build and checks it from temporary projects with and without the optional peers.
 
 surqlize 1.0 and the `surrealdb` 3.0 SDK are not on npm. Each installs from git, from a package ref: a tag whose commit holds only the built package, with no scripts and no development dependencies. Neither needs a build step or a build allowance.
 
 | Package | From |
 | --- | --- |
-| `surqlize` | `github:benpsnyder/surqlize#surqlize-1.0.0-alpha.13` |
+| `surqlize` | `github:benpsnyder/surqlize#surqlize-1.0.0-alpha.14` |
 | `surrealdb` | `github:benpsnyder/surrealdb.js#56990242a9d117e62ae44dc94cc6c6f2c8c85ab9` |
 | `effect` | npm, `^4.1.7` |
 | `@surrealdb/node`, the embedded engine, if you use it | `github:benpsnyder/surrealdb.js#23fed1e999378a4051fbaa0890d2bdad2530ed7a` |
@@ -87,7 +87,7 @@ no install script.
 ### Bun
 
 ```bash
-bun add surqlize@github:benpsnyder/surqlize#surqlize-1.0.0-alpha.13 \
+bun add surqlize@github:benpsnyder/surqlize#surqlize-1.0.0-alpha.14 \
   surrealdb@github:benpsnyder/surrealdb.js#56990242a9d117e62ae44dc94cc6c6f2c8c85ab9 \
   effect@^4.1.7
 
@@ -108,7 +108,7 @@ packages:
 
 catalogs:
   surreal:
-    surqlize: github:benpsnyder/surqlize#surqlize-1.0.0-alpha.13
+    surqlize: github:benpsnyder/surqlize#surqlize-1.0.0-alpha.14
     surrealdb: github:benpsnyder/surrealdb.js#56990242a9d117e62ae44dc94cc6c6f2c8c85ab9
     effect: ^4.1.7
     "@surrealdb/node": github:benpsnyder/surrealdb.js#23fed1e999378a4051fbaa0890d2bdad2530ed7a
@@ -2089,17 +2089,38 @@ Use `row: undefined` for a confirmed delete. The store checks the key and parses
 
 Values in a stored write can be strings, numbers, booleans, null, dates, record ids, uuids, durations, bigints, and arrays and plain objects of those. A write holding anything else is rejected when it is made, with the path of the value.
 
+### One store for the UI examples
+
+Use one store per authenticated client and installation. In `client.ts`, export
+a connected `surreal` client for the current user. Keep the local [quick start](#quick-start)
+credentials out of browser code. Save the following module as `store.ts`
+next to whichever component you use.
+
+```ts store
+import { createStore, orm, t, table } from "surqlize";
+import { surreal } from "./client";
+
+const task = table("task", { title: t.string(), done: t.bool() });
+export const db = orm(surreal, task);
+export const store = createStore(db);
+```
+
+After the last component unmounts, await `store.close()` before releasing the
+client. When the user signs out or switches installations, create a fresh
+client and store for the next session. This module assumes one client
+for the life of the page. In a server process, create and pass a separate
+store for each request.
+
 ### React
 
 `surqlize/react` binds a store to React 18 and 19 with `useSyncExternalStore`. `react` is an optional peer dependency, and the entry adds no code to the rest of the package.
 
 ```tsx
-import { createStore } from "surqlize";
+/** @jsxImportSource react */
 import { StoreProvider, usePending, useQuery, useStore } from "surqlize/react";
+import { type db, store } from "./store";
 
-const store = createStore(db);
-
-function App() {
+export function App() {
   return (
     <StoreProvider store={store}>
       <Tasks />
@@ -2173,7 +2194,7 @@ const pending = usePending(store);
 - `provideStore(store)` and `useStore<typeof db>()` pass a store down, or `app.provide(storeKey, store)` on the app, with `storeKey` exported from `surqlize/vue`.
 ### Svelte
 
-`surqlize/svelte` gives Svelte stores, in the store contract that Svelte 3, 4 and 5 all use, so a query works with `$`, `get()` and `derived()`. It needs nothing beyond Svelte itself.
+`surqlize/svelte` gives Svelte stores, in the store contract that Svelte 3, 4 and 5 all use, so a query works with `$`, `get()` and `derived()`. This example uses Svelte 5. For Svelte 3 or 4, change `onclick` to `on:click`.
 
 ```svelte
 <script>
@@ -2206,13 +2227,19 @@ const pending = usePending(store);
 `surqlize/solid` binds a store to Solid with primitives that return accessors. `solid-js` is an optional peer dependency.
 
 ```tsx
+/** @jsxImportSource solid-js */
+import { For, Match, Show, Switch } from "solid-js";
 import { createPending, createQuery } from "surqlize/solid";
 import { store } from "./store";
 
-function Tasks() {
+export function Tasks() {
   const tasks = store.query("task", (q) => q.where({ done: false }));
   const open = createQuery(tasks);
   const pending = createPending(store);
+  const rows = () => {
+    const snapshot = open();
+    return snapshot.status === "success" ? snapshot.data : [];
+  };
 
   return (
     <>
@@ -2226,14 +2253,10 @@ function Tasks() {
         <Match when={open().status === "error"}>
           <button onClick={() => tasks.refetch()}>Retry</button>
         </Match>
-        <Match when={open()}>
-          {(snap) => (
-            <ul>
-              <For each={snap().status === "success" ? (snap() as { data: Task[] }).data : []}>
-                {(task) => <li>{task.title}</li>}
-              </For>
-            </ul>
-          )}
+        <Match when={open().status === "success"}>
+          <ul>
+            <For each={rows()}>{(task) => <li>{task.title}</li>}</For>
+          </ul>
         </Match>
       </Switch>
     </>
@@ -3359,7 +3382,11 @@ bun run qa   # Auto-fix issues
 bun run qau  # Auto-fix with unsafe changes
 ```
 
-`test:readme` type-checks the TypeScript blocks in this README against the source.
+`test:readme` checks TypeScript and TSX against the source. The `ts store`
+block supplies the shared module for all four UI examples. The Vue and
+Svelte compilers check the components. TypeScript checks their scripts.
+Run `bun run build` and `bun run type-check:ts7` to repeat the type checks
+against the built declarations.
 A block marked `typescript illustrative` is a fragment and is not compiled. A block
 marked `typescript known-bug` must fail to compile: once it compiles, the test fails
 so that the marker is removed.
