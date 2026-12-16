@@ -17,8 +17,7 @@
 		"tests/unit/types/query-shape.test.ts",
 		"tests/unit/types/scoped.test.ts",
 		"tests/unit/types/readonly-writes.test.ts",
-		"tests/unit/types/relate-return.test.ts",
-		"tests/readme/.generated/*.ts"
+		"tests/unit/types/relate-return.test.ts"
 	],
 	"exclude": []
 }

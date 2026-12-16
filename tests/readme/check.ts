@@ -1,7 +1,7 @@
 /**
  * Type-checks the TypeScript blocks of README.md against the library source.
  *
- * Each checked block is written to its own module under `.generated/`. The
+ * Each checked block is written to its own module under a private temporary directory. The
  * module imports the prelude (`./prelude.ts`, the README's running example),
  * hoists the block's own `import` lines, and wraps the rest of the block in
  * `{ ... }`, so a block that declares a name the prelude also has shadows it
@@ -11,14 +11,20 @@
  * reporting semantic errors as soon as any file has a syntax error, so one bad
  * block could hide the others.
  */
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import {
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve, sep } from "node:path";
 import ts from "typescript";
 import type { ReadmeBlock } from "./extract";
 import * as prelude from "./prelude";
 
 export const REPO_ROOT = resolve(import.meta.dir, "../..");
-export const GENERATED_DIR = resolve(import.meta.dir, ".generated");
 
 export interface BlockResult {
 	block: ReadmeBlock;
@@ -33,7 +39,10 @@ export interface BlockResult {
 const PRELUDE_NAMES = Object.keys(prelude).sort();
 
 /** Wraps one block into a module. Hoists its `import` lines out of the braces. */
-export function wrapBlock(block: ReadmeBlock): string {
+export function wrapBlock(
+	block: ReadmeBlock,
+	preludePath = "../prelude.ts",
+): string {
 	const hoisted: string[] = [];
 	const body: string[] = [];
 	for (const line of block.code.split("\n")) {
@@ -50,7 +59,7 @@ export function wrapBlock(block: ReadmeBlock): string {
 	}
 	return [
 		`// README.md:${block.line}`,
-		`import { ${PRELUDE_NAMES.join(", ")} } from "../prelude.ts";`,
+		`import { ${PRELUDE_NAMES.join(", ")} } from ${JSON.stringify(preludePath)};`,
 		...hoisted,
 		"{",
 		...body,
@@ -59,49 +68,61 @@ export function wrapBlock(block: ReadmeBlock): string {
 	].join("\n");
 }
 
+/** Give each synchronous compiler invocation its own examples and config. */
+export function withReadmeProject<A>(
+	blocks: ReadmeBlock[],
+	target: "source" | "built",
+	check: (configPath: string) => A,
+): A {
+	const dir = mkdtempSync(join(tmpdir(), "surqlize-readme-"));
+	try {
+		// Standalone modules need the same SDK, Effect and types as the library.
+		symlinkSync(
+			join(REPO_ROOT, "node_modules"),
+			join(dir, "node_modules"),
+			"junction",
+		);
+		const preludePath = join(import.meta.dir, "prelude.ts").replaceAll(
+			sep,
+			"/",
+		);
+		for (const block of blocks) {
+			writeFileSync(join(dir, fileName(block)), wrapBlock(block, preludePath));
+		}
+		const config = join(dir, "tsconfig.json");
+		const source = target === "source";
+		writeFileSync(
+			config,
+			JSON.stringify({
+				extends: join(
+					REPO_ROOT,
+					source ? "tsconfig.json" : "tsconfig.ts7.json",
+				),
+				compilerOptions: { noUnusedLocals: false, noUnusedParameters: false },
+				// Keep the built project's type tests alongside the explicit blocks.
+				files: blocks.map(fileName),
+				...(source ? { include: [] } : {}),
+			}),
+		);
+		return check(config);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+}
+
 /** Type-checks every non-illustrative block and returns one result per block. */
 export function checkBlocks(blocks: ReadmeBlock[]): BlockResult[] {
 	const checked = blocks.filter((b) => b.mode !== "illustrative");
-	rmSync(GENERATED_DIR, { recursive: true, force: true });
-	mkdirSync(GENERATED_DIR, { recursive: true });
-	for (const block of checked) {
-		writeFileSync(join(GENERATED_DIR, fileName(block)), wrapBlock(block));
-	}
-	writeFileSync(
-		join(GENERATED_DIR, "tsconfig.json"),
-		`${JSON.stringify(
-			{
-				extends: "../../../tsconfig.json",
-				compilerOptions: {
-					// Snippets are examples, not lint-clean code: unused locals are fine.
-					noUnusedLocals: false,
-					noUnusedParameters: false,
-					paths: {
-						surqlize: ["../../../src/index.ts"],
-						"surqlize/effect": ["../../../src/effect/index.ts"],
-					},
-				},
-				include: ["*.ts"],
-				exclude: [],
-			},
-			null,
-			"\t",
-		)}\n`,
+	return withReadmeProject(checked, "source", (path) =>
+		diagnose(checked, path),
 	);
-
-	try {
-		return diagnose(checked);
-	} finally {
-		rmSync(GENERATED_DIR, { recursive: true, force: true });
-	}
 }
 
 function fileName(block: ReadmeBlock): string {
 	return `block-${block.index}.ts`;
 }
 
-function diagnose(checked: ReadmeBlock[]): BlockResult[] {
-	const configPath = join(GENERATED_DIR, "tsconfig.json");
+function diagnose(checked: ReadmeBlock[], configPath: string): BlockResult[] {
 	const parsed = ts.getParsedCommandLineOfConfigFile(
 		configPath,
 		{},
@@ -115,6 +136,8 @@ function diagnose(checked: ReadmeBlock[]): BlockResult[] {
 		},
 	);
 	if (!parsed) throw new Error(`cannot read ${configPath}`);
+	for (const diagnostic of parsed.errors)
+		throw new Error(formatDiagnostic(diagnostic));
 
 	const program = ts.createProgram({
 		rootNames: parsed.fileNames,
@@ -131,7 +154,9 @@ function diagnose(checked: ReadmeBlock[]): BlockResult[] {
 	}
 
 	return checked.map((block) => {
-		const diagnostics = byFile.get(fileName(block)) ?? [];
+		const diagnostics = byFile.get(fileName(block));
+		if (!diagnostics)
+			throw new Error(`Missing checked module: ${fileName(block)}`);
 		const errors = diagnostics.map(formatDiagnostic);
 		return {
 			block,
