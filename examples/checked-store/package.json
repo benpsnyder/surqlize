@@ -3,9 +3,9 @@
 	"private": true,
 	"type": "module",
 	"dependencies": {
-		"surqlize": "github:benpsnyder/surqlize#surqlize-1.0.0-alpha.9",
-		"effect-surrealkit": "github:benpsnyder/surrealkit#77d999daa11f6b040144c35345876dfa5584fd04",
-		"surrealdb": "github:benpsnyder/surrealdb.js#3dd05f0ee5213547e0da20e12836601f2d5c667d",
+		"surqlize": "github:benpsnyder/surqlize#surqlize-1.0.0-alpha.10",
+		"effect-surrealkit": "github:benpsnyder/surrealkit#1242497a6fde374d624f536d4139967c5351c8f0",
+		"surrealdb": "github:benpsnyder/surrealdb.js#618fa3fa109f488b640b763e2f9f23a55ec6890a",
 		"effect": "4.2.1",
 		"@surrealdb/node": "github:benpsnyder/surrealdb.js#23fed1e999378a4051fbaa0890d2bdad2530ed7a",
 		"@surrealdb/node-native": "4.0.2"

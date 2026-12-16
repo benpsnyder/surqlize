@@ -947,3 +947,165 @@ test("front deletions preserve surviving keys and recycle positions in arrival o
 	expect(data(store)).toEqual(state.rows);
 	off();
 });
+
+test("the first deletion uses current positions without reading row keys again", async () => {
+	const keys: string[] = [];
+	const { store, state, send } = fake({
+		keyOf(row) {
+			keys.push(row.id);
+			return row.id;
+		},
+	});
+	state.rows = ["a", "b", "a", "c"].map((id, n) => ({ id, n }));
+	const off = store.subscribe(() => {});
+	await tick();
+	const before = data(store);
+	expect(Object.isFrozen(before)).toBe(true);
+	send("DELETE", { id: "missing", n: 0 });
+	send("UPDATE", { id: "a", n: 4 });
+	send("CREATE", { id: "d", n: 5 });
+	send("DELETE", { id: "b", n: 1 });
+	send("CREATE", { id: "b", n: 6 });
+	send("UPDATE", { id: "d", n: 7 });
+	expect(data(store)).toEqual([
+		{ id: "a", n: 4 },
+		{ id: "c", n: 3 },
+		{ id: "d", n: 7 },
+		{ id: "b", n: 6 },
+	]);
+	expect(before).toEqual([
+		{ id: "a", n: 2 },
+		{ id: "b", n: 1 },
+		{ id: "c", n: 3 },
+	]);
+	expect(keys).toEqual(["a", "b", "a", "c"]);
+
+	state.rows = [{ id: "b", n: 8 }];
+	await store.refetch();
+	send("DELETE", { id: "b", n: 8 });
+	send("CREATE", { id: "c", n: 9 });
+	send("CREATE", { id: "a", n: 10 });
+	send("UPDATE", { id: "c", n: 11 });
+	expect(data(store)).toEqual([
+		{ id: "c", n: 11 },
+		{ id: "a", n: 10 },
+	]);
+	expect(keys).toEqual(["a", "b", "a", "c", "b"]);
+	off();
+});
+
+test("an acknowledged first deletion preserves arrival order behind a sorted view", async () => {
+	const { store, state, send } = fake({
+		overlay: {
+			apply: (rows) => rows,
+			pendingKeys: () => [],
+			subscribe: () => () => {},
+		},
+		sort: (a, b) => a.n - b.n,
+	});
+	state.rows = ["a", "b", "c"].map((id, i) => ({ id, n: 3 - i }));
+	const off = store.subscribe(() => {});
+	await tick();
+	const first = data(store);
+	store.acknowledge({ key: "c" });
+	store.acknowledge({ key: "c", row: { id: "c", n: 3 } });
+	send("UPDATE", { id: "b", n: 3 });
+	expect(data(store).map((row) => row.id)).toEqual(["a", "b", "c"]);
+	expect(first).toEqual(state.rows.toReversed());
+	expect(state.fetches).toBe(1);
+	off();
+});
+
+test("consecutive front deletions can be followed by scattered deletions and slot reuse", async () => {
+	const { store, state, send } = fake();
+	state.rows = Array.from({ length: 12 }, (_, n) => ({ id: String(n), n }));
+	const off = store.subscribe(() => {});
+	await tick();
+	const expected = new Map(state.rows.map((row) => [row.id, row]));
+	for (const id of ["0", "1", "2", "7", "11", "3"]) {
+		send("DELETE", { id, n: 0 });
+		expected.delete(id);
+		const row = { id: "5", n: Number(id) + 20 };
+		send("UPDATE", row);
+		expected.set(row.id, row);
+		expect(data(store)).toEqual([...expected.values()]);
+	}
+	for (const row of state.rows.toReversed()) {
+		send("CREATE", row);
+		expected.set(row.id, row);
+		expect(data(store)).toEqual([...expected.values()]);
+	}
+	off();
+});
+
+test("a drained direct view refills, rotates and refetches without reviving old rows", async () => {
+	const { store, state, send } = fake();
+	const initial = Array.from({ length: 128 }, (_, n) => ({ id: String(n), n }));
+	state.rows = initial;
+	const off = store.subscribe(() => {});
+	await tick();
+	const original = data(store);
+	for (const row of original) send("DELETE", row);
+	const empty = data(store);
+	expect(empty).toEqual([]);
+
+	const a = { id: "99", n: 200 };
+	const b = { id: "1", n: 201 };
+	const c = { id: "new", n: 202 };
+	for (const row of [a, b, c]) send("CREATE", row);
+	send("DELETE", a);
+	send("CREATE", a);
+	expect(data(store)).toEqual([b, c, a]);
+	send("DELETE", c);
+	send("DELETE", b);
+	send("DELETE", c);
+	expect(data(store)).toEqual([a]);
+	send("DELETE", a);
+	expect(data(store)).toEqual([]);
+
+	send("UPDATE", c);
+	expect(data(store)).toEqual([c]);
+	state.rows = [a, b, { ...a, n: 203 }];
+	await store.refetch();
+	expect(data(store)).toEqual([{ ...a, n: 203 }, b]);
+	expect(empty).toEqual([]);
+	expect(original).toEqual(initial);
+	off();
+});
+
+test("a nearly drained view rotates and indexes only its surviving keys", async () => {
+	let keys = 0;
+	const { store, state, send } = fake({
+		keyOf(row) {
+			keys++;
+			return row.id;
+		},
+	});
+	state.rows = Array.from({ length: 512 }, (_, n) => ({ id: String(n), n }));
+	const off = store.subscribe(() => {});
+	await tick();
+	const initial = data(store);
+	for (const row of initial.slice(0, -2)) send("DELETE", row);
+	const pair = data(store);
+	expect(pair).toEqual(initial.slice(-2));
+	const expected = new Map(pair.map((row) => [row.id, row]));
+	// Rotate twice, remove the tail, then force a move in the middle.
+	for (const [n, index] of [0, 0, 2, 1, 0, 0, 2, 1].entries()) {
+		const row = { id: String(n), n };
+		send("CREATE", row);
+		expected.set(row.id, row);
+		const rows = [...expected.values()];
+		const deleted = rows[index]!;
+		send("DELETE", deleted);
+		expected.delete(deleted.id);
+		for (const [id] of expected) {
+			const updated = { id, n: n + 100 };
+			send("UPDATE", updated);
+			expected.set(id, updated);
+		}
+		expect(data(store)).toEqual([...expected.values()]);
+	}
+	expect(pair).toEqual(initial.slice(-2));
+	expect(keys).toBe(initial.length);
+	off();
+});

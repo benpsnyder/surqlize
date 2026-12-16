@@ -160,13 +160,16 @@ export class QueryStore<T> {
 	readonly #state: SubscriptionRef.SubscriptionRef<StoreSnapshot<T>> =
 		Effect.runSync(SubscriptionRef.make<StoreSnapshot<T>>(LOADING));
 	readonly #listeners = new Set<() => void>();
-	// Direct rows use stable numeric slots, recycled on deletion. For each
+	// Until an interior deletion, a slot is its base index plus offset. Then
+	// slots stay stable across shifts and are recycled on deletion. For each
 	// base index i, positions[slots[i]] is offset + i. The key lookup thus
 	// survives a shift without rewriting the map or asking rows for keys.
 	readonly #byKey = new Map<string, number>();
-	readonly #slots: number[] = [];
-	readonly #positions: number[] = [];
+	#slots: number[] = [];
+	#positions: number[] = [];
 	readonly #free: number[] = [];
+	// Map values start at the old origin when the dense index is built.
+	#firstSlot = 0;
 	#offset = 0;
 	/** At most one marker per pending key, regardless of notification volume. */
 	#pending = new Map<string, "waiting" | "read" | "live">();
@@ -293,14 +296,42 @@ export class QueryStore<T> {
 	#setRow(key: string, row: T): void {
 		const existing = this.#byKey.get(key);
 		if (existing !== undefined) {
-			this.#base[this.#positions[existing]! - this.#offset] = row;
+			const position = this.#positions[existing - this.#firstSlot] ?? existing;
+			this.#base[position - this.#offset] = row;
+			return;
+		}
+		// Bound the origin even for a rolling window of deletes and appends.
+		if (this.#offset && this.#offset >= this.#base.length) this.#rebase();
+		if (!this.#positions.length) {
+			this.#byKey.set(key, this.#offset + this.#base.length);
+			this.#base.push(row);
 			return;
 		}
 		const slot = this.#free.pop() ?? this.#positions.length;
-		this.#byKey.set(key, slot);
+		this.#byKey.set(key, slot + this.#firstSlot);
 		this.#positions[slot] = this.#offset + this.#base.length;
 		this.#slots.push(slot);
 		this.#base.push(row);
+	}
+
+	// Map insertion order is base order, including after replacement or
+	// reinsertion. Renumber only surviving keys, without rereading any row.
+	#rebase(): void {
+		let slot = 0;
+		for (const key of this.#byKey.keys()) this.#byKey.set(key, slot++);
+		this.#clearIndex();
+	}
+
+	// Removing either end keeps the remaining positions contiguous.
+	#indexForDeletion(index: number): void {
+		if (index === 0 || index === this.#base.length - 1) return;
+		// Keep map values stable and index just the survivors.
+		this.#firstSlot = this.#offset;
+		this.#offset = 0;
+		const positions = new Array<number>(this.#base.length).fill(0);
+		for (let i = 0; i < positions.length; i++) positions[i] = i;
+		this.#positions = positions;
+		this.#slots = this.#positions.slice();
 	}
 
 	#deleteRow(key: string): void {
@@ -310,13 +341,24 @@ export class QueryStore<T> {
 		}
 		const slot = this.#byKey.get(key);
 		if (slot === undefined) return;
+		// A refill starts a new order, with no slots from the drained view.
+		if (this.#base.length === 1) {
+			this.#clearRows();
+			return;
+		}
+		const index =
+			(this.#positions[slot - this.#firstSlot] ?? slot) - this.#offset;
+		if (!this.#positions.length) this.#indexForDeletion(index);
 		this.#byKey.delete(key);
-		this.#free.push(slot);
-		const index = this.#positions[slot]! - this.#offset;
+		if (this.#positions.length) this.#free.push(this.#slots[index]!);
 		if (index === 0) {
-			this.#slots.shift();
+			if (this.#positions.length) this.#slots.shift();
 			this.#base.shift();
 			this.#offset++;
+			return;
+		}
+		if (!this.#positions.length) {
+			this.#base.pop();
 			return;
 		}
 		this.#slots.splice(index, 1);
@@ -333,9 +375,14 @@ export class QueryStore<T> {
 	#clearRows(): void {
 		this.#base = [];
 		this.#byKey.clear();
+		this.#clearIndex();
+	}
+
+	#clearIndex(): void {
 		this.#free.length = 0;
 		this.#positions.length = 0;
 		this.#slots.length = 0;
+		this.#firstSlot = 0;
 		this.#offset = 0;
 	}
 

@@ -38,7 +38,7 @@ A type-safe TypeScript ORM for SurrealDB that provides full type inference, a fl
 
 ## surqlize 1.0 alpha
 
-This fork proposes surqlize 1.0 on the Effect-native `surrealdb` SDK. Alpha.9 uses SDK 3.0.0-alpha.12. See [Installation](#installation) for package refs and [the roadmap](v1/ROADMAP.md) for remaining work.
+This fork proposes surqlize 1.0 on the Effect-native `surrealdb` SDK. Alpha.10 uses SDK 3.0.0-alpha.13. See [Installation](#installation) for package refs and [the roadmap](v1/ROADMAP.md) for remaining work.
 
 What changed for you, coming from surqlize on `surrealdb` 2.x (each change, with a before and after, is in [`MIGRATING.md`](MIGRATING.md)):
 
@@ -66,24 +66,29 @@ The query builder and the schema work as they did. Three things differ, each in 
 
 ## Installation
 
-The examples target the alpha.9 package tag. Test a local build with `bun ci` and `bun scripts/check-consumers.ts`. The script packs the build and checks it from temporary projects with and without the optional peers.
+The examples target the alpha.10 package tag. Test a local build with `bun ci` and `bun scripts/check-consumers.ts`. The script packs the build and checks it from temporary projects with and without the optional peers.
 
 surqlize 1.0 and the `surrealdb` 3.0 SDK are not on npm. Each installs from git, from a package ref: a tag whose commit holds only the built package, with no scripts and no development dependencies. Neither needs a build step or a build allowance.
 
 | Package | From |
 | --- | --- |
-| `surqlize` | `github:benpsnyder/surqlize#surqlize-1.0.0-alpha.9` |
-| `surrealdb` | `github:benpsnyder/surrealdb.js#3dd05f0ee5213547e0da20e12836601f2d5c667d` |
+| `surqlize` | `github:benpsnyder/surqlize#surqlize-1.0.0-alpha.10` |
+| `surrealdb` | `github:benpsnyder/surrealdb.js#618fa3fa109f488b640b763e2f9f23a55ec6890a` |
 | `effect` | npm, `^4.1.7` |
 | `@surrealdb/node`, the embedded engine, if you use it | `github:benpsnyder/surrealdb.js#23fed1e999378a4051fbaa0890d2bdad2530ed7a` |
 | `@surrealdb/node-native`, the engine's native addon | npm, `4.0.2` |
-| `effect-surrealkit`, for `surqlize/surrealkit`, if you use it | `github:benpsnyder/surrealkit#77d999daa11f6b040144c35345876dfa5584fd04` |
+| `effect-surrealkit`, for `surqlize/surrealkit`, if you use it | `github:benpsnyder/surrealkit#1242497a6fde374d624f536d4139967c5351c8f0` |
+
+To build this branch or install a source commit that runs `prepare`,
+use Node 22.19 or later on the 22.x line, 24.11 or later on the 24.x
+line, or 26 or later. The build uses tsup 9. A built Git package has
+no install script.
 
 ### Bun
 
 ```bash
-bun add surqlize@github:benpsnyder/surqlize#surqlize-1.0.0-alpha.9 \
-  surrealdb@github:benpsnyder/surrealdb.js#3dd05f0ee5213547e0da20e12836601f2d5c667d \
+bun add surqlize@github:benpsnyder/surqlize#surqlize-1.0.0-alpha.10 \
+  surrealdb@github:benpsnyder/surrealdb.js#618fa3fa109f488b640b763e2f9f23a55ec6890a \
   effect@^4.1.7
 
 # The embedded engine, if you use it
@@ -103,8 +108,8 @@ packages:
 
 catalogs:
   surreal:
-    surqlize: github:benpsnyder/surqlize#surqlize-1.0.0-alpha.9
-    surrealdb: github:benpsnyder/surrealdb.js#3dd05f0ee5213547e0da20e12836601f2d5c667d
+    surqlize: github:benpsnyder/surqlize#surqlize-1.0.0-alpha.10
+    surrealdb: github:benpsnyder/surrealdb.js#618fa3fa109f488b640b763e2f9f23a55ec6890a
     effect: ^4.1.7
     "@surrealdb/node": github:benpsnyder/surrealdb.js#23fed1e999378a4051fbaa0890d2bdad2530ed7a
     "@surrealdb/node-native": 4.0.2
@@ -1365,7 +1370,7 @@ Malformed input fails with `DocumentError`. Unsupported features produce a singl
 
 See [the standalone checked application](examples/checked-store/README.md) for both APIs on one SDK connection. It starts from a single authored schema, maps a real query file, checks the live catalog and exercises the inferred projection, commit and rollback.
 
-Use the rc.11 emitter alongside SDK alpha.12. A generated table carries its key codec, so a tuple must have the declared length and element types. Named components may be supplied as an object in either order. A caller that reads with limited field permissions can choose `fromStore(store, { visibility: "visible", serverVersion: await client.version() })`. The default expects all selected fields. Nested restricted fields require a verified server from 3.1.6. See [the migration guide](MIGRATING.md#from-100-alpha5) for the legacy fallback, projection order and stored-write compatibility.
+Use the rc.12 emitter alongside SDK alpha.13. A generated table carries its key codec, so a tuple must have the declared length and element types. Named components may be supplied as an object in either order. A caller that reads with limited field permissions can choose `fromStore(store, { visibility: "visible", serverVersion: await client.version() })`. The default expects all selected fields. Nested restricted fields require a verified server from 3.1.6. See [the migration guide](MIGRATING.md#from-100-alpha5) for the legacy fallback, projection order and stored-write compatibility.
 
 [SurrealKit](https://github.com/surrealdb/surrealkit) keeps a project's schema in `.surql` files, and effect-surrealkit emits a module of table descriptors from the compiled schema. `surqlize/surrealkit` builds surqlize tables from that module, so no field is written twice, and runs effect-surrealkit's statements and surqlize's queries in one transaction. The adapter uses the optional peer `effect-surrealkit` at [`^1.0.0-rc.10`](package.json). Why the schema lives on SurrealKit's side: [v1/COMPOSITION.md](v1/COMPOSITION.md).
 
@@ -1424,7 +1429,7 @@ On the Promise API the transaction's SDK handle does the same: `await tx.surreal
 
 ## Batch
 
-Execute multiple queries as a single atomic operation in one round-trip. No intermediate results are available — all queries succeed or all fail together.
+Run several queries in one transaction and receive a typed tuple of their answers in one round trip.
 
 ```typescript
 // Multiple queries in a single atomic operation
@@ -1436,9 +1441,9 @@ const [user, updated, allUsers] = await db.batch(
 // Results are fully typed as a tuple
 ```
 
-A batch is sent as one request through the SDK's `transaction()`, which wraps its statements in `BEGIN` and `COMMIT`, so it holds no transaction open on the server between requests. If it fails, the promise rejects with the error that made it fail, and none of its statements take effect.
+The SDK wraps the statements in `BEGIN` and `COMMIT`. Each separator starts on a fresh line so that a trailing comment in a trusted expression cannot hide the next statement. A server rollback undoes the writes. If the server sends too few or too many answers, Surqlize raises an `OrmError` before decoding and does not replay the request. The database may already have committed. Check the stored records before taking further action.
 
-Because it is a single request, a batch is safe to replay. Use `.retry()` to re-send it when it fails because of a conflict with a concurrent transaction (see [Retrying conflicts](#retrying-conflicts)). A batch also takes `.signal()` and `.requestTimeout()`, as described in [Cancellation, timeouts and retries](#cancellation-timeouts-and-retries):
+Use `.retry()` for a confirmed [transaction conflict](#retrying-conflicts) when the entire operation can safely run again. A batch also takes `.signal()` and `.requestTimeout()`, as described in [Cancellation, timeouts and retries](#cancellation-timeouts-and-retries):
 
 ```typescript
 const [created] = await db
@@ -1456,7 +1461,7 @@ const b = db.batch(
 );
 
 console.log(b.toString());
-// BEGIN TRANSACTION; CREATE user SET name = $_v0; UPDATE user:bob SET age = $_v1; COMMIT TRANSACTION;
+// Each statement separator appears on its own line.
 
 // Execute when ready
 const [created, updated] = await b;
@@ -2693,7 +2698,7 @@ await db.batch(
 ).retry({ attempts: 5 });
 ```
 
-Only re-send what is safe to replay: a single statement, or a [batch](#batch), which is applied atomically. Do not use it inside an interactive transaction, where a conflict has already failed the transaction.
+Only retry a statement or [batch](#batch) when the server has rejected it or the operation is idempotent. A lost reply or a decode failure can follow a successful commit. Do not use it inside an interactive transaction, where a conflict has already failed the transaction.
 
 SurrealDB 3.1.0 and later report a conflict as a structured error, which is what `.retry()` recognises, through the SDK's `isTransactionConflict()`. For earlier servers, give it a predicate:
 

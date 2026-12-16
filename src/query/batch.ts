@@ -22,13 +22,13 @@ export type BatchResult<Q extends Query<any, any>[]> = {
 };
 
 /**
- * A batch of queries that is sent to the server in a single request and applied
- * atomically: either every statement takes effect or none does. It is executed
- * with the SDK's stateless `transaction()`, so it also works over HTTP.
+ * The SDK sends this batch as one transaction, including over HTTP.
+ * A successful call returns one decoded answer per query. A missing
+ * reply or an unexpected answer count can follow a successful commit.
+ * Check stored state before resubmitting a write with an unknown outcome.
  *
- * Because it is a single request, a batch is safe to replay. Use
- * {@link BatchQuery.retry} to re-send it when it fails because of a conflict with
- * a concurrent transaction.
+ * Use {@link BatchQuery.retry} for a confirmed conflict when replaying
+ * the whole batch is safe.
  */
 // biome-ignore lint/suspicious/noExplicitAny: required for generic constraint flexibility
 export class BatchQuery<Q extends Query<any, any>[]> {
