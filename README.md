@@ -38,7 +38,7 @@ A type-safe TypeScript ORM for SurrealDB that provides full type inference, a fl
 
 ## surqlize 1.0 alpha
 
-This fork proposes surqlize 1.0 on the Effect-native `surrealdb` SDK. Alpha.8 uses SDK 3.0.0-alpha.11. See [Installation](#installation) for package refs and [the roadmap](v1/ROADMAP.md) for remaining work.
+This fork proposes surqlize 1.0 on the Effect-native `surrealdb` SDK. Alpha.9 uses SDK 3.0.0-alpha.12. See [Installation](#installation) for package refs and [the roadmap](v1/ROADMAP.md) for remaining work.
 
 What changed for you, coming from surqlize on `surrealdb` 2.x (each change, with a before and after, is in [`MIGRATING.md`](MIGRATING.md)):
 
@@ -66,24 +66,24 @@ The query builder and the schema work as they did. Three things differ, each in 
 
 ## Installation
 
-The examples target the alpha.8 package tag. Test a local build with `bun ci` and `bun scripts/check-consumers.ts`. The script packs the build and checks it from temporary projects with and without the optional peers.
+The examples target the alpha.9 package tag. Test a local build with `bun ci` and `bun scripts/check-consumers.ts`. The script packs the build and checks it from temporary projects with and without the optional peers.
 
 surqlize 1.0 and the `surrealdb` 3.0 SDK are not on npm. Each installs from git, from a package ref: a tag whose commit holds only the built package, with no scripts and no development dependencies. Neither needs a build step or a build allowance.
 
 | Package | From |
 | --- | --- |
-| `surqlize` | `github:benpsnyder/surqlize#surqlize-1.0.0-alpha.8` |
-| `surrealdb` | `github:benpsnyder/surrealdb.js#61cd2b947dbab87ba2cfd71e63f514f4bfc0c975` |
+| `surqlize` | `github:benpsnyder/surqlize#surqlize-1.0.0-alpha.9` |
+| `surrealdb` | `github:benpsnyder/surrealdb.js#3dd05f0ee5213547e0da20e12836601f2d5c667d` |
 | `effect` | npm, `^4.1.7` |
 | `@surrealdb/node`, the embedded engine, if you use it | `github:benpsnyder/surrealdb.js#23fed1e999378a4051fbaa0890d2bdad2530ed7a` |
 | `@surrealdb/node-native`, the engine's native addon | npm, `4.0.2` |
-| `effect-surrealkit`, for `surqlize/surrealkit`, if you use it | `github:benpsnyder/surrealkit#ec8920d57e7bc91050920f9cd93eb09061121ad7` |
+| `effect-surrealkit`, for `surqlize/surrealkit`, if you use it | `github:benpsnyder/surrealkit#77d999daa11f6b040144c35345876dfa5584fd04` |
 
 ### Bun
 
 ```bash
-bun add surqlize@github:benpsnyder/surqlize#surqlize-1.0.0-alpha.8 \
-  surrealdb@github:benpsnyder/surrealdb.js#61cd2b947dbab87ba2cfd71e63f514f4bfc0c975 \
+bun add surqlize@github:benpsnyder/surqlize#surqlize-1.0.0-alpha.9 \
+  surrealdb@github:benpsnyder/surrealdb.js#3dd05f0ee5213547e0da20e12836601f2d5c667d \
   effect@^4.1.7
 
 # The embedded engine, if you use it
@@ -103,8 +103,8 @@ packages:
 
 catalogs:
   surreal:
-    surqlize: github:benpsnyder/surqlize#surqlize-1.0.0-alpha.8
-    surrealdb: github:benpsnyder/surrealdb.js#61cd2b947dbab87ba2cfd71e63f514f4bfc0c975
+    surqlize: github:benpsnyder/surqlize#surqlize-1.0.0-alpha.9
+    surrealdb: github:benpsnyder/surrealdb.js#3dd05f0ee5213547e0da20e12836601f2d5c667d
     effect: ^4.1.7
     "@surrealdb/node": github:benpsnyder/surrealdb.js#23fed1e999378a4051fbaa0890d2bdad2530ed7a
     "@surrealdb/node-native": 4.0.2
@@ -159,6 +159,20 @@ version is installed (an `overrides` / `resolutions` entry helps), and avoid
 '#private' in type 'Duration' refers to a different member` (or names another
 value class of `surrealdb`), set
 `preserveSymlinks: true`.
+
+### Measuring live updates
+
+For a busy direct view the store keeps row positions alongside its data.
+Repeated updates reuse those positions. Initial loading and retained
+memory can increase. The store still publishes independent snapshots.
+A filtered view that needs another read follows the refetch path.
+
+After `bun run build` use `node --expose-gc scripts/bench-live-store.mjs`
+with Node 26. To compare two builds, give the previous and current
+`dist/index.js` paths in that order. The [benchmark](scripts/bench-live-store.mjs)
+reports startup, retained heap and changes to a 10,000-row store. Compare
+updates, front deletes and scattered deletes separately. It excludes UI
+rendering, the network and pending writes.
 
 ## Quick start
 
@@ -1351,9 +1365,9 @@ Malformed input fails with `DocumentError`. Unsupported features produce a singl
 
 See [the standalone checked application](examples/checked-store/README.md) for both APIs on one SDK connection. It starts from a single authored schema, maps a real query file, checks the live catalog and exercises the inferred projection, commit and rollback.
 
-Use the rc.10 emitter alongside SDK alpha.11. A generated table carries its key codec, so a tuple must have the declared length and element types. Named components may be supplied as an object in either order. A caller that reads with limited field permissions can choose `fromStore(store, { visibility: "visible", serverVersion: await client.version() })`. The default expects all selected fields. Nested restricted fields require a verified server from 3.1.6. See [the migration guide](MIGRATING.md#from-100-alpha5) for the legacy fallback, projection order and stored-write compatibility.
+Use the rc.11 emitter alongside SDK alpha.12. A generated table carries its key codec, so a tuple must have the declared length and element types. Named components may be supplied as an object in either order. A caller that reads with limited field permissions can choose `fromStore(store, { visibility: "visible", serverVersion: await client.version() })`. The default expects all selected fields. Nested restricted fields require a verified server from 3.1.6. See [the migration guide](MIGRATING.md#from-100-alpha5) for the legacy fallback, projection order and stored-write compatibility.
 
-[SurrealKit](https://github.com/surrealdb/surrealkit) keeps a project's schema in `.surql` files, and effect-surrealkit emits a module of table descriptors from what the database holds once they are applied. `surqlize/surrealkit` builds surqlize tables from that module, so no field is written twice, and runs effect-surrealkit's statements and surqlize's queries in one transaction. It needs `effect-surrealkit` 1.0.0-rc.8 or later, an optional peer. Why the schema lives on SurrealKit's side: [v1/COMPOSITION.md](v1/COMPOSITION.md).
+[SurrealKit](https://github.com/surrealdb/surrealkit) keeps a project's schema in `.surql` files, and effect-surrealkit emits a module of table descriptors from the compiled schema. `surqlize/surrealkit` builds surqlize tables from that module, so no field is written twice, and runs effect-surrealkit's statements and surqlize's queries in one transaction. The adapter uses the optional peer `effect-surrealkit` at [`^1.0.0-rc.10`](package.json). Why the schema lives on SurrealKit's side: [v1/COMPOSITION.md](v1/COMPOSITION.md).
 
 ```typescript illustrative
 import { orm } from "surqlize";

@@ -160,7 +160,14 @@ export class QueryStore<T> {
 	readonly #state: SubscriptionRef.SubscriptionRef<StoreSnapshot<T>> =
 		Effect.runSync(SubscriptionRef.make<StoreSnapshot<T>>(LOADING));
 	readonly #listeners = new Set<() => void>();
-	readonly #rows = new Map<string, T>();
+	// Direct rows use stable numeric slots, recycled on deletion. For each
+	// base index i, positions[slots[i]] is offset + i. The key lookup thus
+	// survives a shift without rewriting the map or asking rows for keys.
+	readonly #byKey = new Map<string, number>();
+	readonly #slots: number[] = [];
+	readonly #positions: number[] = [];
+	readonly #free: number[] = [];
+	#offset = 0;
 	/** At most one marker per pending key, regardless of notification volume. */
 	#pending = new Map<string, "waiting" | "read" | "live">();
 	readonly #sources: QueryStoreSources<T>;
@@ -171,7 +178,7 @@ export class QueryStore<T> {
 	#stopLive: (() => void) | undefined;
 	#stopConnection: (() => void) | undefined;
 	#stopOverlay: (() => void) | undefined;
-	/** The last result of a `refetch` query, before pending writes are applied. */
+	/** The current rows in arrival order, before pending writes or sorting. */
 	#base: T[] = [];
 	#idle: ReturnType<typeof setTimeout> | undefined;
 	#debounce: ReturnType<typeof setTimeout> | undefined;
@@ -281,10 +288,61 @@ export class QueryStore<T> {
 		for (const listener of [...this.#listeners]) listener();
 	}
 
+	// Keep direct rows dense so publishing copies the array without walking
+	// the map. Replacing a duplicate keeps its first position, as Map.set does.
+	#setRow(key: string, row: T): void {
+		const existing = this.#byKey.get(key);
+		if (existing !== undefined) {
+			this.#base[this.#positions[existing]! - this.#offset] = row;
+			return;
+		}
+		const slot = this.#free.pop() ?? this.#positions.length;
+		this.#byKey.set(key, slot);
+		this.#positions[slot] = this.#offset + this.#base.length;
+		this.#slots.push(slot);
+		this.#base.push(row);
+	}
+
+	#deleteRow(key: string): void {
+		if (this.#deps.mode === "refetch") {
+			this.#base = this.#base.filter((row) => this.#deps.keyOf(row) !== key);
+			return;
+		}
+		const slot = this.#byKey.get(key);
+		if (slot === undefined) return;
+		this.#byKey.delete(key);
+		this.#free.push(slot);
+		const index = this.#positions[slot]! - this.#offset;
+		if (index === 0) {
+			this.#slots.shift();
+			this.#base.shift();
+			this.#offset++;
+			return;
+		}
+		this.#slots.splice(index, 1);
+		this.#base.splice(index, 1);
+		// Advance the origin when fewer positions precede the deleted row.
+		// Only one side needs to change, and live slot numbers stay stable.
+		const prefix = index < this.#slots.length / 2;
+		if (prefix) this.#offset++;
+		const end = prefix ? index : this.#slots.length;
+		for (let i = prefix ? 0 : index; i < end; i++)
+			this.#positions[this.#slots[i]!] = i + this.#offset;
+	}
+
+	#clearRows(): void {
+		this.#base = [];
+		this.#byKey.clear();
+		this.#free.length = 0;
+		this.#positions.length = 0;
+		this.#slots.length = 0;
+		this.#offset = 0;
+	}
+
 	/** Publish the result, with the pending writes applied on top of it. */
 	#publishView(): void {
 		const direct = this.#deps.mode === "direct";
-		let data = direct ? [...this.#rows.values()] : [...this.#base];
+		let data = [...this.#base];
 		if (this.#deps.overlay) data = this.#deps.overlay.apply(data, direct);
 		if (this.#deps.sort) data.sort(this.#deps.sort);
 		this.#publish(
@@ -329,20 +387,19 @@ export class QueryStore<T> {
 		// Leave that observation in place until the coalesced read settles.
 		if (observation === "live") return;
 		if (change.row === undefined) {
-			this.#rows.delete(change.key);
-			this.#base = this.#base.filter((r) => this.#deps.keyOf(r) !== change.key);
+			this.#deleteRow(change.key);
 			return;
 		}
 		const row = change.row as T;
 		if (this.#deps.mode === "direct") {
-			this.#rows.set(change.key, row);
+			this.#setRow(change.key, row);
 			return;
 		}
 		// A filtered result: the row belongs in it only if it passes the filter.
 		const member = this.#deps.membership?.(row);
 		const present = this.#base.some((r) => this.#deps.keyOf(r) === change.key);
 		if (member === false) {
-			this.#base = this.#base.filter((r) => this.#deps.keyOf(r) !== change.key);
+			this.#deleteRow(change.key);
 		} else if (present) {
 			this.#base = this.#base.map((r) =>
 				this.#deps.keyOf(r) === change.key ? this.#accepted(r, row) : r,
@@ -499,8 +556,8 @@ export class QueryStore<T> {
 		}
 		for (const [key, state] of this.#pending)
 			if (state === "waiting") this.#pending.set(key, "read");
-		this.#rows.clear();
-		for (const row of rows) this.#rows.set(this.#deps.keyOf(row), row);
+		this.#clearRows();
+		for (const row of rows) this.#setRow(this.#deps.keyOf(row), row);
 		this.#publishView();
 	}
 
@@ -591,8 +648,8 @@ export class QueryStore<T> {
 			this.#scheduleRefetch();
 			return;
 		}
-		if (message.action === "DELETE") this.#rows.delete(key);
-		else this.#rows.set(key, message.value);
+		if (message.action === "DELETE") this.#deleteRow(key);
+		else this.#setRow(key, message.value);
 		this.#publishView();
 	}
 
@@ -631,8 +688,7 @@ export class QueryStore<T> {
 		clearTimeout(this.#idle);
 		this.#idle = undefined;
 		this.#stopSources();
-		this.#base = [];
-		this.#rows.clear();
+		this.#clearRows();
 		this.#pending.clear();
 		this.#refreshError = undefined;
 		this.#stale = false;
