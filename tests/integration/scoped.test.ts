@@ -5,7 +5,7 @@ import {
 	withScopedTransaction,
 } from "effect-surrealkit/client";
 import { make } from "effect-surrealkit/statement";
-import { Surreal } from "surrealdb";
+import { Surreal, SurrealAlreadyExistsError } from "surrealdb";
 import { type HydrationInput, orm, t, table } from "../../src";
 import { orm as effectOrm } from "../../src/effect";
 import { kitTransaction } from "../../src/surrealkit";
@@ -32,6 +32,18 @@ describe("scoped protocol execution", () => {
 			await surreal.query("CREATE item:one SET n=0");
 		},
 	});
+	test("an ORM duplicate key preserves the SDK error and rolls back the Kit write", async () => {
+		const { surreal } = get();
+		const db = orm(surreal, items);
+		await expect(
+			db.transactionWith(kitTransaction, async (tx) => {
+				expect(await tx.execute(increment, {})).toBe(1);
+				await tx.run(db.create("item", "one").set({ n: 2 }));
+			}),
+		).rejects.toBeInstanceOf(SurrealAlreadyExistsError);
+		expect((await db.select("item", "one"))[0]?.n).toBe(0);
+	});
+
 	for (const [reverse, rollback] of [
 		[false, false],
 		[false, true],
