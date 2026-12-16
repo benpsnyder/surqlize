@@ -1,4 +1,6 @@
-// node --expose-gc scripts/bench-live-store.mjs [dist/index.js [other/dist/index.js]]
+// node --expose-gc scripts/bench-live-store.mjs [--deletes] [--observe] [dist/index.js [other/dist/index.js]]
+// --deletes isolates the first interior deletion and a burst of 1,000
+// distinct deletions in permuted order. Each sample starts with 10,000 rows.
 // Direct delivery only. No server, sorting, pending writes or rendering.
 import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
@@ -10,6 +12,10 @@ assert(
 	"Use Node with V8 total_allocated_bytes support",
 );
 const files = process.argv.slice(2);
+const deletesOnly = files[0] === "--deletes";
+if (deletesOnly) files.shift();
+const observe = files[0] === "--observe";
+if (observe) files.shift();
 if (!files.length) files.push("dist/index.js");
 const arms = await Promise.all(
 	files.map(async (file, index) => {
@@ -44,6 +50,7 @@ function start(QueryStore) {
 		},
 	});
 	store.subscribe(() => {
+		if (observe) store.getSnapshot();
 		if (++calls === 1) ready.resolve();
 	});
 	return {
@@ -113,12 +120,39 @@ async function burst(QueryStore, pattern, mode) {
 	return { ms, allocatedKiB, publications: events + 1 };
 }
 
-async function measure(name, run) {
+async function firstInteriorDelete(QueryStore) {
+	const x = start(QueryStore);
+	await x.ready;
+	const first = x.store.getSnapshot();
+	const index = rows.length / 2;
+	const id = rows[index].id;
+	const event = { action: "DELETE", recordId: id, value: { id, v: 1 } };
+
+	// Include the first read of the changed snapshot in this sample.
+	const before = heap().total_allocated_bytes;
+	const startTime = performance.now();
+	x.send(event);
+	const last = x.store.getSnapshot();
+	const us = (performance.now() - startTime) * 1000;
+	const bytes = heap().total_allocated_bytes - before;
+
+	const publications = x.calls();
+	assert.equal(publications, 2);
+	assert.equal(last.stale, false);
+	assert.equal(last, x.store.getSnapshot());
+	assert(Object.isFrozen(last.data));
+	assert.deepEqual(first.data, rows);
+	assert.deepEqual(last.data, rows.toSpliced(index, 1));
+	x.stop();
+	return { us, bytes, publications };
+}
+
+async function measure(name, run, warmups = 2, trials = 6) {
 	const samples = arms.map(() => []);
-	for (let i = 0; i < 8; i++) {
+	for (let i = 0; i < warmups + trials; i++) {
 		for (const { arm, QueryStore } of i % 2 ? arms : arms.toReversed()) {
 			const result = await run(QueryStore);
-			if (i >= 2) samples[arm - 1].push(result);
+			if (i >= warmups) samples[arm - 1].push(result);
 		}
 	}
 	for (const { arm } of arms) {
@@ -126,11 +160,16 @@ async function measure(name, run) {
 		const median = {};
 		for (const key of Object.keys(values[0])) {
 			const sorted = values.map((x) => x[key]).sort((a, b) => a - b);
-			median[key] = (sorted[2] + sorted[3]) / 2;
+			const middle = Math.floor(sorted.length / 2);
+			median[key] =
+				sorted.length % 2
+					? sorted[middle]
+					: (sorted[middle - 1] + sorted[middle]) / 2;
 		}
 		console.log(
 			JSON.stringify({
 				node: process.version,
+				observe,
 				arm,
 				name,
 				median,
@@ -139,7 +178,16 @@ async function measure(name, run) {
 		);
 	}
 }
-await measure("initial", initial);
-for (const pattern of ["front", "permuted"])
-	for (const mode of ["update", "mixed", "delete"])
-		await measure(`${pattern}-${mode}`, (Store) => burst(Store, pattern, mode));
+if (deletesOnly) {
+	await measure("first-interior-delete", firstInteriorDelete, 6, 18);
+	await measure("permuted-delete", (Store) =>
+		burst(Store, "permuted", "delete"),
+	);
+} else {
+	await measure("initial", initial);
+	for (const pattern of ["front", "permuted"])
+		for (const mode of ["update", "mixed", "delete"])
+			await measure(`${pattern}-${mode}`, (Store) =>
+				burst(Store, pattern, mode),
+			);
+}
