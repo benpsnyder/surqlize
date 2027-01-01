@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { Effect } from "effect";
 import {
 	type Capability,
 	type ExecuteFailure,
@@ -18,6 +19,7 @@ import {
 	t,
 	table,
 } from "../../../src";
+import { executeQuery } from "../../../src/query/core";
 
 // Compile-time equality assertion helper.
 type Equal<A, B> =
@@ -71,7 +73,7 @@ describe("Query.statement()", () => {
 		expect(Object.values(bound.value)).toContain(18);
 	});
 
-	test("decodes the first answer as the query parses it", () => {
+	test("decodes one answer as the query parses it", () => {
 		const stmt = db.select("user").statement();
 		const row = {
 			id: new RecordId("user", "ann"),
@@ -82,6 +84,46 @@ describe("Query.statement()", () => {
 
 		const decoded = stmt.decode([[row]]);
 		expect(decoded).toEqual({ ok: true, value: [row] });
+	});
+
+	test("a single query rejects missing and extra answers before parsing rows", () => {
+		const prepared = db.select("user").prepare();
+		const statement = prepared.statement();
+		for (const answers of [[], [[], []], [[{ name: 1 }], []], Array(1)]) {
+			const standard = prepared.decoder["~standard"].validate(answers);
+			expect("issues" in standard).toBe(true);
+			const decoded = statement.decode(answers);
+			expect(decoded.ok).toBe(false);
+			if (!decoded.ok) {
+				expect(decoded.error).toBeInstanceOf(QueryDecodeError);
+				expect(decoded.error.message).toContain("Expected one statement");
+			}
+		}
+		expect(statement.decode([[]])).toEqual({ ok: true, value: [] });
+	});
+
+	test("an unexpected write answer is a decode failure and is never replayed", async () => {
+		const write = db
+			.insert("user", { name: "Ann", email: "a@example.com", age: 30 })
+			.ignore()
+			.return("none");
+		for (const answers of [[], [[], []]]) {
+			let sends = 0;
+			const run = executeQuery(
+				write,
+				{
+					query: () =>
+						Effect.sync(() => {
+							sends++;
+							return answers;
+						}),
+				},
+				{ retry: { attempts: 2, retryDelay: 1, retryable: () => true } },
+			);
+			const error = await Effect.runPromise(Effect.flip(run));
+			expect(error._tag).toBe("SurrealDecodeError");
+			expect(sends).toBe(1);
+		}
 	});
 
 	test("an answer that does not fit is a QueryDecodeError", () => {

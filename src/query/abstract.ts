@@ -12,6 +12,7 @@ import {
 	type WorkableContext,
 } from "../utils";
 import { type Actionable, actionable } from "../utils/actionable";
+import { singleAnswer } from "./answer";
 import { executeQuery } from "./core";
 import { runFacade } from "./facade";
 import {
@@ -396,14 +397,7 @@ export class PreparedQuery<T> extends BoundQueryBase {
 	) {
 		super(query, bindings);
 		this.#parse = parse;
-		this.decoder = decoderOf((value) => {
-			if (!Array.isArray(value) || value.length !== 1) {
-				throw new Error(
-					`Expected one statement's answer, got ${Array.isArray(value) ? value.length : typeof value}`,
-				);
-			}
-			return [parse(value[0])] as const;
-		});
+		this.decoder = decoderOf((value) => [parse(singleAnswer(value))] as const);
 	}
 
 	/**
