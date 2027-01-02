@@ -12,6 +12,7 @@ import {
 } from "surrealdb";
 import { type DuplicateSurrealError, OrmError } from "../error";
 import { registerModelContext } from "../schema/model";
+import { singleAnswer } from "./answer";
 import { duplicateInstall } from "./request";
 
 /**
@@ -56,8 +57,7 @@ export function classifyFailure(error: ServerFailure): QueryFailure {
 
 /**
  * The statement for a compiled query: its text, its bindings, and `parse` for
- * the answer of its statement. As `await query` does, the result is the first
- * statement's answer.
+ * the answer of its one statement. Check the envelope before parsing the row set.
  */
 export function queryStatement<T>(
 	text: string,
@@ -88,13 +88,8 @@ export function queryStatement<T>(
 						return bound.value;
 					}),
 		decode: (results): Ok<T> | Err<QueryDecodeError> => {
-			if (results.length === 0) {
-				return err(
-					new QueryDecodeError("Expected one statement's answer, got none"),
-				);
-			}
 			try {
-				return ok(parse(results[0]));
+				return ok(parse(singleAnswer(results)));
 			} catch (cause) {
 				return err(
 					new QueryDecodeError(

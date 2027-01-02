@@ -33,6 +33,7 @@ import type { AbstractType } from "../types";
 import { type DisplayContext, displayContext } from "../utils/display.ts";
 import { __display } from "../utils/workable.ts";
 import type { Query } from "./abstract.ts";
+import { singleAnswer } from "./answer.ts";
 import { type RequestOptions, retryOptions } from "./request.ts";
 
 /** Any query Surqlize builds, whatever its ORM and type. */
@@ -262,10 +263,10 @@ export const executeQuery = <Q extends AnyQuery, E, R>(
 	request: RequestOptions,
 ): Effect.Effect<Q["type"], E | SurrealDecodeError | OrmFailure, R> =>
 	Effect.flatMap(compile(query), ({ text, bindings }) =>
-		Effect.flatMap(sent(port.query(text, bindings), request), ([value]) =>
+		Effect.flatMap(sent(port.query(text, bindings), request), (results) =>
 			decode(
 				0,
-				(): Q["type"] => query.parseResult(value),
+				(): Q["type"] => query.parseResult(singleAnswer(results)),
 				!storeWrites.has(query),
 			),
 		),
